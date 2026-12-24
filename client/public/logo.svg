@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="tsGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00e5ff" />
+      <stop offset="50%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#7c3aed" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="#0b1120" />
+  <polygon points="256,64 418,158 418,354 256,448 94,354 94,158" fill="none" stroke="url(#tsGrad)" stroke-width="26" stroke-linejoin="round" />
+  <text x="256" y="302" font-family="'Plus Jakarta Sans', 'Outfit', 'Inter', system-ui, sans-serif" font-weight="900" font-size="168" fill="url(#tsGrad)" text-anchor="middle" letter-spacing="-6">TS</text>
+</svg>

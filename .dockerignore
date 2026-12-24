@@ -1,0 +1,11 @@
+node_modules
+client/node_modules
+client/dist
+.git
+.gitignore
+.env
+.env.*
+*.log
+scratch
+server/public/memos/*.pdf
+

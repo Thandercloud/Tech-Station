@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+client/node_modules/
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+.env.development.local
+.env.test.local
+.env.production.local
+*.pem
+*.key
+
+# Build & Deploy Output
+client/dist/
+dist/
+.vercel/
+vite.config.js.timestamp*
+
+# Generated Memos & Logs
+server/public/memos/*.pdf
+!server/public/memos/.gitkeep
+*.log
+npm-debug.log*
+
+# OS & Scratch
+.DS_Store
+Thumbs.db
+scratch/
