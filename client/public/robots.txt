@@ -5,4 +5,4 @@ Disallow: /admin/
 Disallow: /api/
 Disallow: /memo/
 
-Sitemap: https://tech-station-gdk9xsp12-bongo-card1.vercel.app/sitemap.xml
+Sitemap: https://tech-station.vercel.app/sitemap.xml

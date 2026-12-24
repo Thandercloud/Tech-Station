@@ -270,7 +270,7 @@ export default function OrderInvoice({ order, settings, defaultLang = 'en' }) {
               {storeName} {t('supportContact')}:
             </div>
             <div>📞 Helpline: {supportPhone} | ✉️ {supportEmail}</div>
-            <div>🌐 https://tech-station-gdk9xsp12-bongo-card1.vercel.app | Official Warranty Included</div>
+            <div>🌐 https://tech-station.vercel.app | Official Warranty Included</div>
           </div>
 
           <div style={{ textAlign: 'center', borderTop: '1px solid #94a3b8', width: '180px', paddingTop: '4px' }}>

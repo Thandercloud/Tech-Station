@@ -154,7 +154,7 @@ export default function MemoPage() {
             width: '64px',
             height: '64px',
             borderRadius: '50%',
-            background: 'var(--primary-light)',
+            background: 'var(--primary-soft)',
             color: 'var(--primary)',
             display: 'flex',
             alignItems: 'center',
@@ -538,7 +538,7 @@ export default function MemoPage() {
                 {storeName} {t('supportContact')}:
               </div>
               <div>📞 Helpline: {supportPhone} | ✉️ {supportEmail}</div>
-              <div>🌐 https://tech-station-gdk9xsp12-bongo-card1.vercel.app | Official Warranty Included</div>
+              <div>🌐 https://tech-station.vercel.app | Official Warranty Included</div>
             </div>
 
             <div style={{ textAlign: 'center', borderTop: '1px solid #94A3B8', width: '160px', paddingTop: '4px' }}>

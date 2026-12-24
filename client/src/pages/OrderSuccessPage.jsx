@@ -125,13 +125,13 @@ export default function OrderSuccessPage() {
   };
 
   const currentOrderId = order?.orderId || orderId || '';
-  const memoUrl = order
-    ? `/memo/${encodeURIComponent(order.orderId)}${order.memoAccessToken ? `?token=${order.memoAccessToken}` : ''}${order.customerPhone ? `&phone=${encodeURIComponent(order.customerPhone)}` : ''}`
-    : `/memo/${encodeURIComponent(orderId || '')}`;
+  const memoParams = new URLSearchParams();
+  if (order?.memoAccessToken) memoParams.set('token', order.memoAccessToken);
+  if (order?.customerPhone) memoParams.set('phone', order.customerPhone);
+  const memoQuery = memoParams.toString() ? `?${memoParams.toString()}` : '';
 
-  const pdfDownloadUrl = order
-    ? `/api/orders/${encodeURIComponent(order.orderId)}/pdf${order.memoAccessToken ? `?token=${order.memoAccessToken}` : ''}${order.customerPhone ? `&phone=${encodeURIComponent(order.customerPhone)}` : ''}`
-    : `/api/orders/${encodeURIComponent(currentOrderId)}/pdf`;
+  const memoUrl = `/memo/${encodeURIComponent(currentOrderId)}${memoQuery}`;
+  const pdfDownloadUrl = `/api/orders/${encodeURIComponent(currentOrderId)}/pdf${memoQuery}`;
 
   return (
     <div className="container" style={{
@@ -261,7 +261,7 @@ export default function OrderSuccessPage() {
           alignItems: 'center',
           justifyContent: 'center',
           gap: '0.5rem',
-          background: 'var(--primary-light)',
+          background: 'var(--primary-soft)',
           color: 'var(--primary)',
           padding: '0.65rem 1rem',
           borderRadius: '10px',

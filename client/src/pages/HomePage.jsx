@@ -317,6 +317,10 @@ export default function HomePage() {
           <div style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-secondary)' }}>
             Loading products...
           </div>
+        ) : featuredProducts.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '2.5rem', color: 'var(--text-secondary)', backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius)' }}>
+            {lang === 'bn' ? 'এই মুহূর্তে কোনো পণ্য প্রদর্শনের জন্য নেই।' : 'Products are temporarily unavailable. Please check back shortly.'}
+          </div>
         ) : (
           <div className="product-grid">
             {featuredProducts.slice(0, 8).map(p => (

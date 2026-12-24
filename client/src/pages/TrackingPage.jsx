@@ -193,7 +193,7 @@ export default function TrackingPage() {
                           background: isCompleted ? 'var(--primary)' : 'var(--bg-secondary)',
                           color: isCompleted ? '#ffffff' : 'var(--text-muted)',
                           border: isCurrent ? '3px solid var(--secondary)' : '1px solid var(--border-color)',
-                          boxShadow: isCurrent ? '0 0 14px var(--primary-glow)' : 'none'
+                          boxShadow: isCurrent ? '0 0 14px var(--primary-soft)' : 'none'
                         }}
                       >
                         {isCompleted ? <CheckCircle2 size={18} /> : idx + 1}

@@ -257,6 +257,22 @@ router.post('/products', async (req, res) => {
       });
     }
 
+    if (isNaN(Number(price)) || Number(price) < 0 || isNaN(Number(stock)) || Number(stock) < 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Price and stock must be valid non-negative numbers.'
+      });
+    }
+
+    if (discountPrice !== null && discountPrice !== undefined && discountPrice !== '') {
+      if (isNaN(Number(discountPrice)) || Number(discountPrice) < 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Discount price must be a valid non-negative number.'
+        });
+      }
+    }
+
     let finalSku = sku;
     if (!finalSku || finalSku.trim() === '') {
       const catCode = category.substring(0, 3).toUpperCase();
@@ -303,7 +319,16 @@ router.put('/products/:id', async (req, res) => {
     const product = await ProductRepo.findById(req.params.id);
     if (!product) return res.status(404).json({ success: false, message: 'Product not found.' });
 
-    const { sku } = req.body;
+    const { sku, price, stock, discountPrice } = req.body;
+    if (price !== undefined && (isNaN(Number(price)) || Number(price) < 0)) {
+      return res.status(400).json({ success: false, message: 'Price must be a valid non-negative number.' });
+    }
+    if (stock !== undefined && (isNaN(Number(stock)) || Number(stock) < 0)) {
+      return res.status(400).json({ success: false, message: 'Stock must be a valid non-negative number.' });
+    }
+    if (discountPrice !== null && discountPrice !== undefined && discountPrice !== '' && (isNaN(Number(discountPrice)) || Number(discountPrice) < 0)) {
+      return res.status(400).json({ success: false, message: 'Discount price must be a valid non-negative number.' });
+    }
     if (sku && sku.trim().toUpperCase() !== product.sku) {
       const existingSku = await ProductRepo.findBySku(sku);
       if (existingSku) {

@@ -13,6 +13,7 @@ export default function ProductsPage() {
 
   const search = searchParams.get('search') || '';
   const category = searchParams.get('category') || 'All';
+  const featured = searchParams.get('featured') || '';
   const stock = searchParams.get('stock') || 'all';
   const sort = searchParams.get('sort') || 'newest';
   const minPrice = searchParams.get('minPrice') || '';
@@ -39,6 +40,7 @@ export default function ProductsPage() {
     const query = new URLSearchParams();
     if (search) query.set('search', search);
     if (category && category !== 'All') query.set('category', category);
+    if (featured === 'true') query.set('featured', 'true');
     if (stock && stock !== 'all') query.set('stock', stock);
     if (sort) query.set('sort', sort);
     if (minPrice) query.set('minPrice', minPrice);
@@ -50,11 +52,17 @@ export default function ProductsPage() {
         if (data.success) {
           setProducts(data.products || []);
           setTotal(data.total || 0);
+        } else {
+          setProducts([]);
+          setTotal(0);
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        setProducts([]);
+        setTotal(0);
+      })
       .finally(() => setLoading(false));
-  }, [search, category, stock, sort, minPrice, maxPrice]);
+  }, [search, category, featured, stock, sort, minPrice, maxPrice]);
 
   const updateFilter = (key, value) => {
     const newParams = new URLSearchParams(searchParams);
@@ -93,7 +101,7 @@ export default function ProductsPage() {
     return category;
   };
 
-  const hasActiveFilters = Boolean(search || category !== 'All' || stock !== 'all' || minPrice || maxPrice);
+  const hasActiveFilters = Boolean(search || category !== 'All' || featured === 'true' || stock !== 'all' || minPrice || maxPrice);
 
   return (
     <div className="container" style={{ padding: '2.5rem 1.5rem', minHeight: '80vh' }}>

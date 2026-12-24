@@ -23,17 +23,14 @@ export const AuthProvider = ({ children }) => {
         const data = await response.json();
         if (data.success) {
           setUser(data.user);
-        } else {
-          // Invalid token
+        } else if (response.status === 401) {
+          // Only clear token when server explicitly rejects credentials
           localStorage.removeItem('techstation_token');
           setToken(null);
           setUser(null);
         }
       } catch (err) {
         console.error('Error verifying auth token:', err);
-        localStorage.removeItem('techstation_token');
-        setToken(null);
-        setUser(null);
       } finally {
         setLoading(false);
       }

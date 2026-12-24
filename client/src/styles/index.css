@@ -21,6 +21,8 @@
   --primary-hover: #1D4ED8;
   --primary-soft: #EFF6FF;      /* Soft blue for tags/accents */
   --secondary: #06B6D4;         /* Cyan accent */
+  --primary-light: #EFF6FF;
+  --primary-glow: rgba(37, 99, 235, 0.35);
   --brand-gradient: linear-gradient(135deg, #00E5FF 0%, #2563EB 50%, #7C3AED 100%);
 
   /* Shadows - Minimal & Subtle */
@@ -69,7 +71,11 @@
   --primary: #38BDF8;           /* Cyan electric blue */
   --primary-hover: #2563EB;
   --primary-soft: #0C2545;      /* Soft navy-blue */
+  --primary-light: #0C2545;
+  --primary-glow: rgba(56, 189, 248, 0.35);
   --secondary: #7C3AED;         /* Purple accent */
+  --primary-light: #EFF6FF;
+  --primary-glow: rgba(37, 99, 235, 0.35);
   --brand-gradient: linear-gradient(135deg, #00E5FF 0%, #2563EB 50%, #7C3AED 100%);
 
   /* Shadows - Dark Mode */
@@ -231,6 +237,17 @@ button, input, select, textarea {
   background-color: var(--primary-soft);
   border-color: var(--primary);
   color: var(--primary);
+}
+
+.btn-accent {
+  background-color: #16A34A;
+  color: #FFFFFF !important;
+  border-color: #16A34A;
+}
+
+.btn-accent:hover {
+  background-color: #15803D;
+  border-color: #15803D;
 }
 
 .btn:disabled {
@@ -827,6 +844,19 @@ button, input, select, textarea {
   }
   .price-original {
     font-size: 0.78rem;
+  }
+  .cart-item-row {
+    grid-template-columns: 72px 1fr !important;
+    gap: 0.85rem !important;
+  }
+  .cart-item-actions {
+    grid-column: 1 / -1;
+    flex-direction: row !important;
+    justify-content: space-between;
+    align-items: center !important;
+    width: 100%;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border-color);
   }
 }
 

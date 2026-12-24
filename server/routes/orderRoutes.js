@@ -9,6 +9,7 @@ import {
   UserRepo
 } from '../repositories/supabaseRepo.js';
 import { verifyToken, isAdmin, getJwtSecret } from '../middleware/auth.js';
+import { trackingLimiter } from '../middleware/rateLimiter.js';
 import { generateMemoSerial, generateOrderId } from '../utils/memoGenerator.js';
 import { syncOrderToGoogleSheets } from '../integrations/googleSheetsService.js';
 import { formatWhatsAppMessage, generateWhatsAppLink } from '../integrations/whatsappService.js';
@@ -49,7 +50,7 @@ function phoneMatches(storedPhone, providedPhone) {
 }
 
 // POST /api/orders/track - Secure customer order lookup by Order ID / Memo Serial + Phone
-router.post('/track', async (req, res) => {
+router.post('/track', trackingLimiter, async (req, res) => {
   try {
     const { orderIdentifier, phone } = req.body;
     if (!orderIdentifier || !String(orderIdentifier).trim() || !phone || !String(phone).trim()) {
@@ -127,6 +128,9 @@ router.post('/', optionalAuth, async (req, res) => {
     // 1. Validate cart items
     if (!items || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ success: false, message: 'Shopping cart items cannot be empty.' });
+    }
+    if (items.length > 50) {
+      return res.status(400).json({ success: false, message: 'Too many items in a single order (maximum 50).' });
     }
 
     if (!customerName || !customerName.trim()) {
@@ -213,8 +217,8 @@ router.post('/', optionalAuth, async (req, res) => {
         });
       }
 
-      const requestedQty = parseInt(item.quantity, 10);
-      if (isNaN(requestedQty) || requestedQty <= 0) {
+      const requestedQty = Number(item.quantity);
+      if (!Number.isInteger(requestedQty) || requestedQty <= 0) {
         return res.status(400).json({ success: false, message: `Invalid quantity for "${product.name}".` });
       }
 
@@ -631,7 +635,7 @@ router.get('/settings', async (req, res) => {
 });
 
 // POST /api/orders/lookup-customer
-router.post('/lookup-customer', async (req, res) => {
+router.post('/lookup-customer', trackingLimiter, async (req, res) => {
   try {
     const { phone } = req.body;
     if (!phone) return res.status(400).json({ success: false, message: 'Phone is required.' });
@@ -642,6 +646,7 @@ router.post('/lookup-customer', async (req, res) => {
     if (!customer) {
       return res.json({ success: true, found: false });
     }
+    // Omit email and GPS coordinates from unauthenticated lookup response
     res.json({
       success: true,
       found: true,
@@ -656,10 +661,7 @@ router.post('/lookup-customer', async (req, res) => {
         area: customer.area,
         street: customer.street,
         house: customer.house,
-        latitude: customer.latitude,
-        longitude: customer.longitude,
-        isPrimarySameAsWhatsapp: customer.isPrimarySameAsWhatsapp,
-        email: customer.email
+        isPrimarySameAsWhatsapp: customer.isPrimarySameAsWhatsapp
       }
     });
   } catch (err) {

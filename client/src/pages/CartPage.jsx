@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ShoppingBag, Trash2, ArrowRight, ArrowLeft, ShieldCheck } from 'lucide-react';
 import { useCart } from '../context/CartContext';
@@ -10,8 +10,19 @@ export default function CartPage() {
   const { t, lang } = useLanguage();
   const navigate = useNavigate();
 
-  const standardShipping = 60; // Dhaka standard
-  const freeThreshold = 5000;
+  const [settings, setSettings] = useState(null);
+
+  useEffect(() => {
+    fetch('/api/settings')
+      .then(res => res.json())
+      .then(data => {
+        if (data.success && data.settings) setSettings(data.settings);
+      })
+      .catch(() => {});
+  }, []);
+
+  const standardShipping = settings?.insideDhakaShippingFee ?? 60;
+  const freeThreshold = settings?.freeShippingThreshold ?? 5000;
   const shippingFee = subtotal >= freeThreshold || totalItems === 0 ? 0 : standardShipping;
   const grandTotal = subtotal + shippingFee;
 
@@ -57,6 +68,7 @@ export default function CartPage() {
             return (
               <div
                 key={item.product}
+                className="cart-item-row"
                 style={{
                   background: 'var(--bg-card)',
                   borderRadius: '12px',
@@ -91,7 +103,7 @@ export default function CartPage() {
                 </div>
 
                 {/* Controls & Total */}
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.75rem' }}>
+                <div className="cart-item-actions" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.75rem' }}>
                   <span style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--text-heading)' }}>
                     {formatCurrency(item.price * item.quantity)}
                   </span>

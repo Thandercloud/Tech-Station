@@ -431,7 +431,7 @@ export default function AdminDashboard() {
         active: productForm.active
       };
 
-      const productId = editingProduct._id || editingProduct.id;
+      const productId = editingProduct ? (editingProduct._id || editingProduct.id) : null;
       const url = editingProduct ? `/api/admin/products/${productId}` : '/api/admin/products';
       const method = editingProduct ? 'PUT' : 'POST';
 
@@ -1880,7 +1880,7 @@ export default function AdminDashboard() {
                         </td>
                         <td>
                           <span className="badge badge-in-stock" style={{ fontWeight: 800 }}>
-                            {c.totalOrders || 1} Orders
+                            {c.ordersCount ?? c.totalOrders ?? 0} Orders
                           </span>
                         </td>
                         <td style={{ fontWeight: 700, color: '#2563eb' }}>

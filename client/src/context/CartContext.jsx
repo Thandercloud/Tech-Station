@@ -68,6 +68,7 @@ export const CartProvider = ({ children }) => {
           {
             product: product._id,
             name: product.name,
+            nameBn: product.nameBn || '',
             brand: product.brand,
             price: unitPrice,
             originalPrice: product.price,
