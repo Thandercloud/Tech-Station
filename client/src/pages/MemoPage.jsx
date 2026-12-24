@@ -466,7 +466,7 @@ export default function MemoPage() {
                     <tr key={idx} style={{ borderBottom: '1px solid #E2E8F0', background: idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC' }}>
                       <td style={{ padding: '0.6rem 0.85rem', color: '#64748B' }}>{idx + 1}</td>
                       <td style={{ padding: '0.6rem 0.85rem', fontFamily: 'monospace', fontWeight: 600, color: '#475569' }}>
-                        {item.sku || 'BGC-TECH'}
+                        {item.sku || 'TS-TECH'}
                       </td>
                       <td style={{ padding: '0.6rem 0.85rem', fontWeight: 600, color: '#0F172A' }}>
                         {displayName}

@@ -1,5 +1,14 @@
 import jwt from 'jsonwebtoken';
-import User from '../models/User.js';
+import { UserRepo } from '../repositories/supabaseRepo.js';
+
+export function getJwtSecret() {
+  const envSecret = process.env.JWT_SECRET;
+  if (envSecret && envSecret.trim()) return envSecret.trim();
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL) {
+    throw new Error('JWT_SECRET environment variable must be configured in production.');
+  }
+  return 'techstation_dev_jwt_secret_change_in_production';
+}
 
 export const verifyToken = async (req, res, next) => {
   try {
@@ -9,18 +18,16 @@ export const verifyToken = async (req, res, next) => {
     }
 
     const token = authHeader.split(' ')[1];
-    const secret = process.env.JWT_SECRET || 'techstation_dev_jwt_secret_change_in_production';
-
-    const decoded = jwt.verify(token, secret);
-    const user = await User.findById(decoded.userId);
+    const decoded = jwt.verify(token, getJwtSecret());
+    const user = await UserRepo.findById(decoded.userId, false);
 
     if (!user) {
       return res.status(401).json({ success: false, message: 'Invalid authentication token. User not found.' });
     }
 
     req.user = {
-      id: user._id.toString(),
-      _id: user._id,
+      id: user.id,
+      _id: user.id,
       name: user.name,
       email: user.email,
       role: user.role
@@ -28,6 +35,9 @@ export const verifyToken = async (req, res, next) => {
 
     next();
   } catch (error) {
+    if (error.statusCode === 503) {
+      return res.status(503).json({ success: false, message: error.message });
+    }
     if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') {
       return res.status(401).json({ success: false, message: 'Invalid or expired authentication token.' });
     }

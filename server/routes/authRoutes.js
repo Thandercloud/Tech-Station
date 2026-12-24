@@ -1,14 +1,13 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import User from '../models/User.js';
-import { verifyToken } from '../middleware/auth.js';
+import { UserRepo } from '../repositories/supabaseRepo.js';
+import { verifyToken, getJwtSecret } from '../middleware/auth.js';
 
 const router = express.Router();
 
 const generateToken = (userId, role) => {
-  const secret = process.env.JWT_SECRET || 'techstation_dev_jwt_secret_change_in_production';
-  return jwt.sign({ userId, role }, secret, { expiresIn: '7d' });
+  return jwt.sign({ userId, role }, getJwtSecret(), { expiresIn: '7d' });
 };
 
 // POST /api/auth/register (ALWAYS creates customer role only)
@@ -24,7 +23,7 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Password must be at least 6 characters long.' });
     }
 
-    const existingUser = await User.findOne({ email: email.toLowerCase() });
+    const existingUser = await UserRepo.findByEmail(email, false);
     if (existingUser) {
       return res.status(400).json({ success: false, message: 'An account with this email already exists.' });
     }
@@ -33,23 +32,23 @@ router.post('/register', async (req, res) => {
     const passwordHash = await bcrypt.hash(password, salt);
 
     // Force role to customer for all public registrations
-    const user = await User.create({
+    const user = await UserRepo.create({
       name,
-      email: email.toLowerCase(),
+      email,
       passwordHash,
       role: 'customer',
       phone: phone || '',
       address: address || ''
     });
 
-    const token = generateToken(user._id, user.role);
+    const token = generateToken(user.id, user.role);
 
     res.status(201).json({
       success: true,
       message: 'Account registered successfully.',
       token,
       user: {
-        id: user._id.toString(),
+        id: user.id,
         name: user.name,
         email: user.email,
         role: user.role,
@@ -59,7 +58,10 @@ router.post('/register', async (req, res) => {
     });
   } catch (error) {
     console.error('Registration error:', error);
-    res.status(500).json({ success: false, message: 'Failed to register account. Please try again.' });
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.statusCode === 503 ? error.message : 'Failed to register account. Please try again.'
+    });
   }
 });
 
@@ -72,7 +74,7 @@ router.post('/login', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Please provide both email and password.' });
     }
 
-    const user = await User.findOne({ email: email.toLowerCase() });
+    const user = await UserRepo.findByEmail(email, true);
     if (!user) {
       return res.status(401).json({ success: false, message: 'Invalid email or password.' });
     }
@@ -82,14 +84,14 @@ router.post('/login', async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid email or password.' });
     }
 
-    const token = generateToken(user._id, user.role);
+    const token = generateToken(user.id, user.role);
 
     res.json({
       success: true,
       message: 'Logged in successfully.',
       token,
       user: {
-        id: user._id.toString(),
+        id: user.id,
         name: user.name,
         email: user.email,
         role: user.role,
@@ -99,20 +101,23 @@ router.post('/login', async (req, res) => {
     });
   } catch (error) {
     console.error('Login error:', error);
-    res.status(500).json({ success: false, message: 'Server error during login. Please try again.' });
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.statusCode === 503 ? error.message : 'Server error during login. Please try again.'
+    });
   }
 });
 
 // GET /api/auth/me
 router.get('/me', verifyToken, async (req, res) => {
   try {
-    const user = await User.findById(req.user.id).select('-passwordHash');
+    const user = await UserRepo.findById(req.user.id, false);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User profile not found.' });
     }
     res.json({ success: true, user });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Error retrieving profile.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Error retrieving profile.' });
   }
 });
 
@@ -120,20 +125,19 @@ router.get('/me', verifyToken, async (req, res) => {
 router.put('/profile', verifyToken, async (req, res) => {
   try {
     const { name, phone, address } = req.body;
-    const user = await User.findById(req.user.id);
-    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+    const updates = {};
+    if (name) updates.name = name;
+    if (phone !== undefined) updates.phone = phone;
+    if (address !== undefined) updates.address = address;
 
-    if (name) user.name = name;
-    if (phone !== undefined) user.phone = phone;
-    if (address !== undefined) user.address = address;
-
-    await user.save();
+    const user = await UserRepo.updateById(req.user.id, updates);
+    if (!user) return res.status(404).json({ success: false, message: 'User not found.' });
 
     res.json({
       success: true,
       message: 'Profile updated successfully.',
       user: {
-        id: user._id.toString(),
+        id: user.id,
         name: user.name,
         email: user.email,
         role: user.role,
@@ -142,7 +146,7 @@ router.put('/profile', verifyToken, async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Error updating profile.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Error updating profile.' });
   }
 });
 

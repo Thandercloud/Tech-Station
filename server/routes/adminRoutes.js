@@ -1,13 +1,15 @@
 import express from 'express';
-import Product from '../models/Product.js';
-import Order from '../models/Order.js';
-import User from '../models/User.js';
-import Customer from '../models/Customer.js';
-import Category from '../models/Category.js';
-import Settings from '../models/Settings.js';
+import {
+  ProductRepo,
+  OrderRepo,
+  UserRepo,
+  CustomerRepo,
+  CategoryRepo,
+  SettingsRepo
+} from '../repositories/supabaseRepo.js';
 import { verifyToken, verifyAdmin } from '../middleware/auth.js';
 import { syncOrderToGoogleSheets } from '../integrations/googleSheetsService.js';
-import { formatWhatsAppMessage, generateWhatsAppLink, sendOfficialWhatsAppMemo } from '../integrations/whatsappService.js';
+import { sendOfficialWhatsAppMemo } from '../integrations/whatsappService.js';
 
 const router = express.Router();
 
@@ -33,40 +35,31 @@ router.get('/dashboard', async (req, res) => {
       shippedOrders,
       deliveredOrders,
       cancelledOrders,
-      totalCustomers
+      totalCustomers,
+      totalSales,
+      outOfStockResult,
+      lowStockResult,
+      recentOrders
     ] = await Promise.all([
-      Product.countDocuments(),
-      Product.countDocuments({ active: true }),
-      Category.countDocuments(),
-      Order.countDocuments(),
-      Order.countDocuments({ status: 'Pending' }),
-      Order.countDocuments({ status: 'Confirmed' }),
-      Order.countDocuments({ status: 'Processing' }),
-      Order.countDocuments({ status: 'Shipped' }),
-      Order.countDocuments({ status: 'Delivered' }),
-      Order.countDocuments({ status: 'Cancelled' }),
-      Customer.countDocuments()
+      ProductRepo.count(),
+      ProductRepo.count({ active: true }),
+      CategoryRepo.count(),
+      OrderRepo.count(),
+      OrderRepo.count({ status: 'Pending' }),
+      OrderRepo.count({ status: 'Confirmed' }),
+      OrderRepo.count({ status: 'Processing' }),
+      OrderRepo.count({ status: 'Shipped' }),
+      OrderRepo.count({ status: 'Delivered' }),
+      OrderRepo.count({ status: 'Cancelled' }),
+      CustomerRepo.count(),
+      OrderRepo.totalSales(),
+      ProductRepo.list({ activeOnly: false, stockStatus: 'out_of_stock', sort: 'name_asc' }),
+      ProductRepo.list({ activeOnly: false, stockStatus: 'low_stock', lowStockThreshold, sort: 'stock_asc' }),
+      OrderRepo.list({ limit: 8 })
     ]);
 
-    // Calculate Total Sales (Excluding Cancelled orders)
-    const revenueAggregation = await Order.aggregate([
-      { $match: { status: { $ne: 'Cancelled' } } },
-      { $group: { _id: null, totalRevenue: { $sum: '$total' } } }
-    ]);
-    const totalSales = revenueAggregation.length > 0 ? revenueAggregation[0].totalRevenue : 0;
-
-    // Inventory Alerts
-    const outOfStockProducts = await Product.find({ stock: 0 })
-      .select('name nameBn brand sku category stock price images')
-      .sort({ name: 1 });
-
-    const lowStockProducts = await Product.find({ stock: { $gt: 0, $lte: lowStockThreshold } })
-      .select('name nameBn brand sku category stock price images')
-      .sort({ stock: 1 });
-
-    const recentOrders = await Order.find()
-      .sort({ createdAt: -1 })
-      .limit(8);
+    const outOfStockProducts = outOfStockResult.products;
+    const lowStockProducts = lowStockResult.products;
 
     res.json({
       success: true,
@@ -96,7 +89,7 @@ router.get('/dashboard', async (req, res) => {
     });
   } catch (error) {
     console.error('Admin dashboard error:', error);
-    res.status(500).json({ success: false, message: 'Failed to load dashboard metrics.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to load dashboard metrics.' });
   }
 });
 
@@ -106,42 +99,23 @@ router.get('/dashboard', async (req, res) => {
 router.get('/orders', async (req, res) => {
   try {
     const { status, search } = req.query;
-    const query = {};
-
-    if (status && status !== 'All') {
-      query.status = status;
-    }
-
-    if (search && search.trim() !== '') {
-      const searchRegex = new RegExp(search.trim(), 'i');
-      query.$or = [
-        { orderId: searchRegex },
-        { memoSerial: searchRegex },
-        { customerName: searchRegex },
-        { customerPhone: searchRegex },
-        { whatsappPhone: searchRegex }
-      ];
-    }
-
-    const orders = await Order.find(query).sort({ createdAt: -1 });
+    const orders = await OrderRepo.list({ status, search });
     res.json({ success: true, count: orders.length, orders });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to fetch orders.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to fetch orders.' });
   }
 });
 
-// GET /api/admin/orders/:id - Single order details
 router.get('/orders/:id', async (req, res) => {
   try {
-    const order = await Order.findById(req.params.id);
-    if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+    const order = await OrderRepo.findByIdentifier(req.params.id);
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found.' });
     res.json({ success: true, order });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Error retrieving order' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Error retrieving order.' });
   }
 });
 
-// PUT /api/admin/orders/:id/status - Update Status, Record in History, Restore Stock if Cancelled
 router.put('/orders/:id/status', async (req, res) => {
   try {
     const { status, note } = req.body;
@@ -151,100 +125,87 @@ router.put('/orders/:id/status', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid order status provided.' });
     }
 
-    const order = await Order.findById(req.params.id);
+    const order = await OrderRepo.findByIdentifier(req.params.id);
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
     const oldStatus = order.status;
 
-    // If order was not cancelled, but is now changed to Cancelled -> Restore Product Stock
     if (status === 'Cancelled' && oldStatus !== 'Cancelled') {
       for (const item of order.items) {
-        await Product.updateOne(
-          { _id: item.product },
-          { $inc: { stock: item.quantity } }
-        );
+        await ProductRepo.incrementStock(item.product, item.quantity).catch(() => {});
       }
     }
 
-    // If order WAS cancelled, but is now uncancelled -> Re-deduct Stock safely
     if (oldStatus === 'Cancelled' && status !== 'Cancelled') {
       for (const item of order.items) {
-        await Product.updateOne(
-          { _id: item.product },
-          { $inc: { stock: -item.quantity } }
-        );
+        await ProductRepo.decrementStock(item.product, item.quantity).catch(() => {});
       }
     }
 
-    order.status = status;
-    order.statusHistory.push({
+    await OrderRepo.addStatusHistory(order.id, {
       status,
-      note: note || `Status updated from ${oldStatus} to ${status} by Administrator`,
-      changedAt: new Date()
+      note: note || `Status updated from ${oldStatus} to ${status} by Administrator`
     });
+    const updatedOrder = await OrderRepo.updateById(order.id, { status });
 
-    await order.save();
-
-    // Re-sync updated order to Google Sheets
-    syncOrderToGoogleSheets(order).catch(err => {
+    syncOrderToGoogleSheets(updatedOrder).catch(err => {
       console.error('Order status Google Sheets re-sync error:', err);
     });
 
     res.json({
       success: true,
-      message: `Order #${order.orderId} status updated to "${status}".`,
-      order
+      message: `Order #${updatedOrder.orderId} status updated to "${status}".`,
+      order: updatedOrder
     });
   } catch (error) {
     console.error('Update order status error:', error);
-    res.status(500).json({ success: false, message: 'Failed to update order status.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to update order status.' });
   }
 });
 
-// PUT /api/admin/orders/:id/notes - Save Internal Admin Note
 router.put('/orders/:id/notes', async (req, res) => {
   try {
     const { adminNotes } = req.body;
-    const order = await Order.findByIdAndUpdate(
-      req.params.id,
-      { adminNotes: adminNotes || '' },
-      { new: true }
-    );
+    const existing = await OrderRepo.findByIdentifier(req.params.id);
+    if (!existing) return res.status(404).json({ success: false, message: 'Order not found.' });
+    const order = await OrderRepo.updateById(existing.id, { adminNotes: adminNotes || '' });
     res.json({ success: true, message: 'Admin notes updated.', order });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to update notes.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to update notes.' });
   }
 });
 
-// POST /api/admin/orders/:id/resync-sheets - Manual Google Sheet Sync
 router.post('/orders/:id/resync-sheets', async (req, res) => {
   try {
-    const order = await Order.findById(req.params.id);
+    const order = await OrderRepo.findByIdentifier(req.params.id);
     if (!order) return res.status(404).json({ success: false, message: 'Order not found.' });
 
     const result = await syncOrderToGoogleSheets(order);
-    const refreshed = await Order.findById(order._id);
+    const refreshed = await OrderRepo.findById(order.id);
 
     res.json({
       success: result.success,
-      message: result.success ? 'Order successfully synced with Google Sheets.' : 'Google Sheets sync failed: ' + (result.error || result.reason),
+      message: result.success
+        ? 'Order successfully synced with Google Sheets.'
+        : 'Google Sheets sync failed: ' + (result.error || result.reason),
       googleSheetSync: refreshed.googleSheetSync
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
-// POST /api/admin/orders/:id/send-whatsapp - Trigger WhatsApp API memo delivery
 router.post('/orders/:id/send-whatsapp', async (req, res) => {
   try {
-    const result = await sendOfficialWhatsAppMemo(req.params.id);
-    const order = await Order.findById(req.params.id);
+    const existing = await OrderRepo.findByIdentifier(req.params.id);
+    if (!existing) return res.status(404).json({ success: false, message: 'Order not found.' });
+    const result = await sendOfficialWhatsAppMemo(existing.id, { adminInitiated: true });
+    const order = await OrderRepo.findById(existing.id);
     res.json({ ...result, order });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    res.status(error.statusCode || 500).json({ success: false, message: error.message });
   }
 });
 
@@ -254,36 +215,19 @@ router.post('/orders/:id/send-whatsapp', async (req, res) => {
 router.get('/products', async (req, res) => {
   try {
     const { search, category, stockStatus } = req.query;
-    const query = {};
-
-    if (search && search.trim() !== '') {
-      const searchRegex = new RegExp(search.trim(), 'i');
-      query.$or = [
-        { name: searchRegex },
-        { nameBn: searchRegex },
-        { brand: searchRegex },
-        { sku: searchRegex },
-        { category: searchRegex }
-      ];
-    }
-
-    if (category && category !== 'All') {
-      query.category = category;
-    }
-
     const lowStockThreshold = parseInt(process.env.LOW_STOCK_THRESHOLD || '5', 10);
-    if (stockStatus === 'out_of_stock') {
-      query.stock = 0;
-    } else if (stockStatus === 'low_stock') {
-      query.stock = { $gt: 0, $lte: lowStockThreshold };
-    } else if (stockStatus === 'in_stock') {
-      query.stock = { $gt: lowStockThreshold };
-    }
 
-    const products = await Product.find(query).sort({ createdAt: -1 });
+    const { products } = await ProductRepo.list({
+      search,
+      category,
+      stockStatus,
+      lowStockThreshold,
+      activeOnly: false,
+      sort: 'newest'
+    });
     res.json({ success: true, count: products.length, products });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to fetch products.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to fetch products.' });
   }
 });
 
@@ -317,49 +261,16 @@ router.post('/products', async (req, res) => {
     if (!finalSku || finalSku.trim() === '') {
       const catCode = category.substring(0, 3).toUpperCase();
       const randomNum = Math.floor(100000 + Math.random() * 900000);
-      finalSku = `BGC-${catCode}-${randomNum}`;
+      finalSku = `TS-${catCode}-${randomNum}`;
     } else {
       finalSku = finalSku.trim().toUpperCase();
-      const existingSku = await Product.findOne({ sku: finalSku });
+      const existingSku = await ProductRepo.findBySku(finalSku);
       if (existingSku) {
         return res.status(400).json({ success: false, message: `SKU "${finalSku}" is already taken.` });
       }
     }
 
-    const product = await Product.create({
-      name: name.trim(),
-      nameBn: nameBn ? nameBn.trim() : '',
-      brand: brand.trim(),
-      category: category.trim(),
-      description: description || '',
-      descriptionBn: descriptionBn || '',
-      price: Number(price),
-      discountPrice: (discountPrice !== null && discountPrice !== undefined && discountPrice !== '') ? Number(discountPrice) : null,
-      stock: Number(stock),
-      sku: finalSku,
-      images: Array.isArray(images) ? images : (images ? [images] : []),
-      specifications: Array.isArray(specifications) ? specifications : [],
-      featured: Boolean(featured),
-      active: active !== undefined ? Boolean(active) : true
-    });
-
-    res.status(201).json({
-      success: true,
-      message: 'Product created successfully.',
-      product
-    });
-  } catch (error) {
-    console.error('Create product error:', error);
-    res.status(500).json({ success: false, message: 'Failed to create product.' });
-  }
-});
-
-router.put('/products/:id', async (req, res) => {
-  try {
-    const product = await Product.findById(req.params.id);
-    if (!product) return res.status(404).json({ success: false, message: 'Product not found.' });
-
-    const {
+    const product = await ProductRepo.create({
       name,
       nameBn,
       brand,
@@ -369,64 +280,62 @@ router.put('/products/:id', async (req, res) => {
       price,
       discountPrice,
       stock,
-      sku,
+      sku: finalSku,
       images,
       specifications,
       featured,
       active
-    } = req.body;
+    });
 
-    if (sku && sku.toUpperCase() !== product.sku) {
-      const existingSku = await Product.findOne({ sku: sku.toUpperCase() });
+    res.status(201).json({
+      success: true,
+      message: 'Product created successfully.',
+      product
+    });
+  } catch (error) {
+    console.error('Create product error:', error);
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to create product.' });
+  }
+});
+
+router.put('/products/:id', async (req, res) => {
+  try {
+    const product = await ProductRepo.findById(req.params.id);
+    if (!product) return res.status(404).json({ success: false, message: 'Product not found.' });
+
+    const { sku } = req.body;
+    if (sku && sku.trim().toUpperCase() !== product.sku) {
+      const existingSku = await ProductRepo.findBySku(sku);
       if (existingSku) {
         return res.status(400).json({ success: false, message: `SKU "${sku}" is already in use.` });
       }
-      product.sku = sku.toUpperCase();
     }
 
-    if (name) product.name = name.trim();
-    if (nameBn !== undefined) product.nameBn = nameBn.trim();
-    if (brand) product.brand = brand.trim();
-    if (category) product.category = category.trim();
-    if (description !== undefined) product.description = description;
-    if (descriptionBn !== undefined) product.descriptionBn = descriptionBn;
-    if (price !== undefined) product.price = Number(price);
-    product.discountPrice = (discountPrice !== null && discountPrice !== undefined && discountPrice !== '') ? Number(discountPrice) : null;
-    if (stock !== undefined) product.stock = Number(stock);
-    if (images !== undefined) product.images = Array.isArray(images) ? images : [images];
-    if (specifications !== undefined) product.specifications = Array.isArray(specifications) ? specifications : [];
-    if (featured !== undefined) product.featured = Boolean(featured);
-    if (active !== undefined) product.active = Boolean(active);
-
-    await product.save();
-
-    res.json({ success: true, message: 'Product updated successfully.', product });
+    const updated = await ProductRepo.updateById(req.params.id, req.body);
+    res.json({ success: true, message: 'Product updated successfully.', product: updated });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to update product.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to update product.' });
   }
 });
 
 router.delete('/products/:id', async (req, res) => {
   try {
-    const product = await Product.findById(req.params.id);
+    const product = await ProductRepo.findById(req.params.id);
     if (!product) return res.status(404).json({ success: false, message: 'Product not found.' });
 
-    // Check if referenced in previous orders
-    const orderCount = await Order.countDocuments({ 'items.product': product._id });
+    const orderCount = await OrderRepo.countByProductId(product.id);
     if (orderCount > 0) {
-      // Instead of hard deleting, deactivate so historical invoices remain intact
-      product.active = false;
-      await product.save();
+      await ProductRepo.updateById(product.id, { active: false });
       return res.json({
         success: true,
         message: `Product is referenced by ${orderCount} existing order(s). It has been deactivated to preserve order history integrity.`
       });
     }
 
-    await Product.findByIdAndDelete(req.params.id);
+    await ProductRepo.deleteById(product.id);
     res.json({ success: true, message: `Product "${product.name}" deleted successfully.` });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to delete product.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to delete product.' });
   }
 });
 
@@ -435,10 +344,10 @@ router.delete('/products/:id', async (req, res) => {
 // ==========================================
 router.get('/categories', async (req, res) => {
   try {
-    const categories = await Category.find().sort({ displayOrder: 1, name: 1 });
+    const categories = await CategoryRepo.list({ activeOnly: false });
     res.json({ success: true, count: categories.length, categories });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to fetch categories.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to fetch categories.' });
   }
 });
 
@@ -451,59 +360,44 @@ router.post('/categories', async (req, res) => {
     }
 
     const trimmedName = name.trim();
-    const existing = await Category.findOne({ name: { $regex: new RegExp(`^${trimmedName}$`, 'i') } });
+    const existing = await CategoryRepo.findByNameInsensitive(trimmedName);
     if (existing) {
       return res.status(400).json({ success: false, message: `Category "${trimmedName}" already exists.` });
     }
 
-    const slug = trimmedName.toLowerCase().replace(/\s+/g, '-').replace(/[^\w\-]+/g, '');
-
-    const category = await Category.create({
+    const category = await CategoryRepo.create({
       name: trimmedName,
-      nameBn: nameBn ? nameBn.trim() : '',
-      description: description ? description.trim() : '',
-      image: image ? image.trim() : '',
-      slug: slug || `cat-${Date.now()}`,
-      active: active !== undefined ? Boolean(active) : true,
-      displayOrder: displayOrder !== undefined ? Number(displayOrder) : 0
+      nameBn,
+      description,
+      image,
+      active,
+      displayOrder
     });
 
     res.status(201).json({ success: true, message: `Category "${category.name}" created.`, category });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to create category.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to create category.' });
   }
 });
 
 router.put('/categories/:id', async (req, res) => {
   try {
-    const { name, nameBn, description, image, active, displayOrder } = req.body;
-    const category = await Category.findById(req.params.id);
+    const category = await CategoryRepo.findById(req.params.id);
     if (!category) return res.status(404).json({ success: false, message: 'Category not found.' });
 
-    if (name && name.trim() !== category.name) {
-      category.name = name.trim();
-      category.slug = name.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^\w\-]+/g, '');
-    }
-    if (nameBn !== undefined) category.nameBn = nameBn.trim();
-    if (description !== undefined) category.description = description.trim();
-    if (image !== undefined) category.image = image.trim();
-    if (active !== undefined) category.active = Boolean(active);
-    if (displayOrder !== undefined) category.displayOrder = Number(displayOrder);
-
-    await category.save();
-    res.json({ success: true, message: `Category updated.`, category });
+    const updated = await CategoryRepo.updateById(req.params.id, req.body);
+    res.json({ success: true, message: 'Category updated.', category: updated });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to update category.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to update category.' });
   }
 });
 
 router.delete('/categories/:id', async (req, res) => {
   try {
-    const category = await Category.findById(req.params.id);
+    const category = await CategoryRepo.findById(req.params.id);
     if (!category) return res.status(404).json({ success: false, message: 'Category not found.' });
 
-    // Check if products belong to this category
-    const productCount = await Product.countDocuments({ category: category.name });
+    const productCount = await ProductRepo.count({ category: category.name });
     if (productCount > 0) {
       return res.status(400).json({
         success: false,
@@ -511,65 +405,31 @@ router.delete('/categories/:id', async (req, res) => {
       });
     }
 
-    await Category.findByIdAndDelete(req.params.id);
+    await CategoryRepo.deleteById(category.id);
     res.json({ success: true, message: `Category "${category.name}" deleted successfully.` });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to delete category.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to delete category.' });
   }
 });
 
 // ==========================================
-// 5. STORE SETTINGS (WhatsApp, Google Sheets, Fees)
+// 5. STORE SETTINGS
 // ==========================================
 router.get('/settings', async (req, res) => {
   try {
-    let settings = await Settings.findOne();
-    if (!settings) {
-      settings = await Settings.create({});
-    }
+    const settings = await SettingsRepo.get();
     res.json({ success: true, settings });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to load store settings.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to load store settings.' });
   }
 });
 
 router.put('/settings', async (req, res) => {
   try {
-    const {
-      storeName,
-      tagline,
-      adminWhatsapp,
-      supportPhone,
-      supportEmail,
-      storeAddress,
-      googleSheetWebhookUrl,
-      googleSheetSyncEnabled,
-      insideDhakaShippingFee,
-      outsideDhakaShippingFee,
-      freeShippingThreshold
-    } = req.body;
-
-    let settings = await Settings.findOne();
-    if (!settings) {
-      settings = new Settings();
-    }
-
-    if (storeName) settings.storeName = storeName.trim();
-    if (tagline) settings.tagline = tagline.trim();
-    if (adminWhatsapp) settings.adminWhatsapp = adminWhatsapp.trim();
-    if (supportPhone) settings.supportPhone = supportPhone.trim();
-    if (supportEmail) settings.supportEmail = supportEmail.trim();
-    if (storeAddress) settings.storeAddress = storeAddress.trim();
-    if (googleSheetWebhookUrl !== undefined) settings.googleSheetWebhookUrl = googleSheetWebhookUrl.trim();
-    if (googleSheetSyncEnabled !== undefined) settings.googleSheetSyncEnabled = Boolean(googleSheetSyncEnabled);
-    if (insideDhakaShippingFee !== undefined) settings.insideDhakaShippingFee = Number(insideDhakaShippingFee);
-    if (outsideDhakaShippingFee !== undefined) settings.outsideDhakaShippingFee = Number(outsideDhakaShippingFee);
-    if (freeShippingThreshold !== undefined) settings.freeShippingThreshold = Number(freeShippingThreshold);
-
-    await settings.save();
+    const settings = await SettingsRepo.upsert(req.body);
     res.json({ success: true, message: 'Store settings saved successfully.', settings });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to save settings.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to save settings.' });
   }
 });
 
@@ -578,31 +438,19 @@ router.put('/settings', async (req, res) => {
 // ==========================================
 router.get('/customers', async (req, res) => {
   try {
-    const { search } = req.query;
-    const query = {};
-    if (search && search.trim() !== '') {
-      const searchRegex = new RegExp(search.trim(), 'i');
-      query.$or = [
-        { name: searchRegex },
-        { phone: searchRegex },
-        { whatsappPhone: searchRegex },
-        { district: searchRegex },
-        { area: searchRegex }
-      ];
-    }
-    const customers = await Customer.find(query).sort({ lastOrderAt: -1 });
+    const customers = await CustomerRepo.list({ search: req.query.search });
     res.json({ success: true, count: customers.length, customers });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to fetch customer profiles.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to fetch customer profiles.' });
   }
 });
 
 router.get('/users', async (req, res) => {
   try {
-    const users = await User.find().select('-passwordHash').sort({ createdAt: -1 });
+    const users = await UserRepo.list();
     res.json({ success: true, count: users.length, users });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to fetch users.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to fetch users.' });
   }
 });
 

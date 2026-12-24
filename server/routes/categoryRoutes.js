@@ -1,14 +1,12 @@
 import express from 'express';
-import Category from '../models/Category.js';
+import { CategoryRepo } from '../repositories/supabaseRepo.js';
 
 const router = express.Router();
 
-// GET /api/categories - Public active categories
+// GET /api/categories - Public active categories from Supabase
 router.get('/', async (req, res) => {
   try {
-    const categories = await Category.find({ active: true })
-      .sort({ displayOrder: 1, name: 1 });
-
+    const categories = await CategoryRepo.list({ activeOnly: true });
     res.json({
       success: true,
       count: categories.length,
@@ -16,7 +14,10 @@ router.get('/', async (req, res) => {
     });
   } catch (error) {
     console.error('Fetch active categories error:', error);
-    res.status(500).json({ success: false, message: 'Failed to fetch categories.' });
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.statusCode === 503 ? error.message : 'Failed to fetch categories.'
+    });
   }
 });
 

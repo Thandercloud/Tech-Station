@@ -1,27 +1,19 @@
-import Settings from '../models/Settings.js';
+import { SettingsRepo } from '../repositories/supabaseRepo.js';
 
 /**
- * Atomically generates the next unique Memo Serial Number
+ * Atomically generates the next unique Memo Serial Number via Supabase RPC.
  * Format: TS-2026-000001
  */
 export async function generateMemoSerial() {
   const currentYear = new Date().getFullYear();
-
-  // Find and atomically increment lastMemoSequence
-  let settings = await Settings.findOneAndUpdate(
-    {},
-    { $inc: { lastMemoSequence: 1 } },
-    { new: true, upsert: true }
-  );
-
-  const seq = settings.lastMemoSequence || 1;
-  const paddedSeq = String(seq).padStart(6, '0');
+  const seq = await SettingsRepo.nextMemoSequence();
+  const paddedSeq = String(seq || 1).padStart(6, '0');
   return `TS-${currentYear}-${paddedSeq}`;
 }
 
 /**
  * Generates a unique, customer-friendly Order ID
- * Format: TS-ORD-XXXXX
+ * Format: TS-2026-XXXXX
  */
 export function generateOrderId() {
   const currentYear = new Date().getFullYear();
@@ -29,4 +21,3 @@ export function generateOrderId() {
   const timestampPart = Date.now().toString().slice(-4);
   return `TS-${currentYear}-${randomChars}${timestampPart}`;
 }
-

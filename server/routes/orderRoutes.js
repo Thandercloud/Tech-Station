@@ -1,64 +1,105 @@
 import express from 'express';
-import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
 import fs from 'fs';
-import path from 'path';
-import Product from '../models/Product.js';
-import Order from '../models/Order.js';
-import Customer from '../models/Customer.js';
-import Settings from '../models/Settings.js';
-import User from '../models/User.js';
-import { verifyToken, isAdmin } from '../middleware/auth.js';
+import {
+  ProductRepo,
+  OrderRepo,
+  CustomerRepo,
+  SettingsRepo,
+  UserRepo
+} from '../repositories/supabaseRepo.js';
+import { verifyToken, isAdmin, getJwtSecret } from '../middleware/auth.js';
 import { generateMemoSerial, generateOrderId } from '../utils/memoGenerator.js';
 import { syncOrderToGoogleSheets } from '../integrations/googleSheetsService.js';
 import { formatWhatsAppMessage, generateWhatsAppLink } from '../integrations/whatsappService.js';
-import { normalizeBDPhone, isValidBDPhone, isValidImoPhone, formatBDPhoneInternational } from '../utils/phoneValidator.js';
+import { normalizeBDPhone, isValidBDPhone, isValidImoPhone } from '../utils/phoneValidator.js';
 import { generateOrderMemoPdf } from '../utils/pdfGenerator.js';
 import { orderOutboxQueue } from '../utils/orderOutboxQueue.js';
 
 const router = express.Router();
 
-// Helper to safely build order lookup conditions without invalid _id values
-function buildOrderLookup(id) {
-  const cleanId = String(id || '').trim();
-  const or = [
-    { orderId: cleanId },
-    { memoSerial: cleanId }
-  ];
-  if (mongoose.Types.ObjectId.isValid(cleanId) && cleanId.length === 24) {
-    or.push({ _id: cleanId });
-  }
-  return { $or: or };
-}
-
-// Optional auth helper: retrieves user if token present, but doesn't block guests
+// Optional auth helper: retrieves user if token present, doesn't block guests
 const optionalAuth = async (req, res, next) => {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.split(' ')[1];
     try {
-      const secret = process.env.JWT_SECRET || 'techstation_dev_jwt_secret_change_in_production';
-      const decoded = jwt.verify(token, secret);
-      const user = await User.findById(decoded.userId);
+      const decoded = jwt.verify(token, getJwtSecret());
+      const user = await UserRepo.findById(decoded.userId, false);
       if (user) {
         req.user = {
-          id: user._id.toString(),
-          _id: user._id,
+          id: user.id,
+          _id: user.id,
           name: user.name,
           email: user.email,
           role: user.role
         };
       }
-    } catch (e) {
-      // Token expired or invalid, continue as guest
+    } catch {
+      // Token expired or invalid; continue as guest
     }
   }
   next();
 };
 
+function phoneMatches(storedPhone, providedPhone) {
+  const cleanStored = String(storedPhone || '').replace(/[^0-9]/g, '');
+  const cleanProvided = String(providedPhone || '').replace(/[^0-9]/g, '');
+  return cleanProvided.length >= 10 && cleanStored.endsWith(cleanProvided.slice(-10));
+}
+
+// POST /api/orders/track - Secure customer order lookup by Order ID / Memo Serial + Phone
+router.post('/track', async (req, res) => {
+  try {
+    const { orderIdentifier, phone } = req.body;
+    if (!orderIdentifier || !String(orderIdentifier).trim() || !phone || !String(phone).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Both Order ID (or Memo Serial) and Mobile Number are required.'
+      });
+    }
+
+    const order = await OrderRepo.findByIdentifier(String(orderIdentifier).trim());
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: 'No matching order found. Please check your Order ID or Memo Serial.'
+      });
+    }
+
+    const matched = phoneMatches(order.customerPhone, phone) || phoneMatches(order.whatsappPhone, phone);
+    if (!matched) {
+      return res.status(403).json({
+        success: false,
+        message: 'The phone number does not match this order.'
+      });
+    }
+
+    const settings = await SettingsRepo.get();
+    res.json({
+      success: true,
+      order,
+      settings: {
+        storeName: settings.storeName,
+        tagline: settings.tagline,
+        supportPhone: settings.supportPhone,
+        supportEmail: settings.supportEmail,
+        storeAddress: settings.storeAddress,
+        adminWhatsapp: settings.adminWhatsapp
+      }
+    });
+  } catch (error) {
+    console.error('Order track error:', error);
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.statusCode === 503 ? error.message : 'Failed to track order.'
+    });
+  }
+});
+
 // POST /api/orders - Create Order (Guest & Registered), Atomic Stock Reduction, PDF & Outbox Sync
 router.post('/', optionalAuth, async (req, res) => {
-  const updatedProducts = []; // For stock rollback if needed
+  const updatedProducts = [];
   try {
     const {
       items,
@@ -92,7 +133,7 @@ router.post('/', optionalAuth, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Customer full name is required.' });
     }
 
-    // 2. Validate Primary Phone Number (Strict 11-digit BD standard)
+    // 2. Validate Primary Phone Number
     if (!customerPhone || !customerPhone.trim()) {
       return res.status(400).json({ success: false, message: 'Primary mobile number is required.' });
     }
@@ -105,7 +146,7 @@ router.post('/', optionalAuth, async (req, res) => {
       });
     }
 
-    // 3. Handle WhatsApp Number & Consent
+    // 3. WhatsApp Number
     let finalWhatsappPhone = '';
     const sameAsPrimary = isPrimarySameAsWhatsapp === true || isPrimarySameAsWhatsapp === 'true';
 
@@ -122,7 +163,7 @@ router.post('/', optionalAuth, async (req, res) => {
       finalWhatsappPhone = normalizedWa;
     }
 
-    // 4. Handle optional IMO number
+    // 4. Optional IMO Number
     let finalImoPhone = '';
     if (imoPhone && imoPhone.trim()) {
       if (!isValidImoPhone(imoPhone)) {
@@ -150,20 +191,20 @@ router.post('/', optionalAuth, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Delivery area / thana is required.' });
     }
 
-    // 6. Fetch store settings for shipping fee calculation
-    const settings = await Settings.findOne() || {};
+    // 6. Store settings
+    const settings = await SettingsRepo.get();
     const isDhaka = district.trim().toLowerCase().includes('dhaka');
     const standardShipping = isDhaka
-      ? (settings.insideDhakaShippingFee !== undefined ? settings.insideDhakaShippingFee : 60)
-      : (settings.outsideDhakaShippingFee !== undefined ? settings.outsideDhakaShippingFee : 120);
+      ? settings.insideDhakaShippingFee
+      : settings.outsideDhakaShippingFee;
 
     const orderItems = [];
     let subtotal = 0;
 
-    // 7. Pre-validate products & calculate prices strictly from database
+    // 7. Pre-validate products & calculate prices strictly from Supabase
     for (const item of items) {
-      const productId = item.productId || item.product || item._id;
-      const product = await Product.findById(productId);
+      const productId = item.productId || item.product || item._id || item.id;
+      const product = await ProductRepo.findById(productId);
 
       if (!product || !product.active) {
         return res.status(400).json({
@@ -178,10 +219,7 @@ router.post('/', optionalAuth, async (req, res) => {
       }
 
       if (product.stock === 0) {
-        return res.status(400).json({
-          success: false,
-          message: `"${product.name}" is out of stock.`
-        });
+        return res.status(400).json({ success: false, message: `"${product.name}" is out of stock.` });
       }
 
       if (product.stock < requestedQty) {
@@ -198,7 +236,7 @@ router.post('/', optionalAuth, async (req, res) => {
       subtotal += unitPrice * requestedQty;
 
       orderItems.push({
-        product: product._id,
+        product: product.id,
         name: product.name,
         nameBn: product.nameBn || '',
         brand: product.brand,
@@ -211,44 +249,34 @@ router.post('/', optionalAuth, async (req, res) => {
 
     // 8. Atomically reduce stock for all items
     for (const item of orderItems) {
-      const updateResult = await Product.updateOne(
-        { _id: item.product, stock: { $gte: item.quantity } },
-        { $inc: { stock: -item.quantity } }
-      );
-
-      if (updateResult.modifiedCount === 0) {
-        // Rollback already modified stock
-        for (const rolledBackItem of updatedProducts) {
-          await Product.updateOne(
-            { _id: rolledBackItem.productId },
-            { $inc: { stock: rolledBackItem.quantity } }
-          );
+      const decremented = await ProductRepo.decrementStock(item.product, item.quantity);
+      if (!decremented) {
+        for (const rb of updatedProducts) {
+          await ProductRepo.incrementStock(rb.productId, rb.quantity).catch(() => {});
         }
-
         return res.status(400).json({
           success: false,
           message: `Stock for "${item.name}" changed during checkout. Please review your cart.`
         });
       }
-
       updatedProducts.push({ productId: item.product, quantity: item.quantity });
     }
 
-    // 9. Calculate final financial figures
+    // 9. Totals
     const freeThreshold = settings.freeShippingThreshold || 5000;
     const shippingFee = subtotal >= freeThreshold ? 0 : standardShipping;
     const discount = 0;
     const total = subtotal + shippingFee - discount;
 
-    // 10. Generate unique Order ID & Memo Serial
+    // 10. Order ID & Memo Serial
     const orderId = generateOrderId();
     const memoSerial = await generateMemoSerial();
 
-    // 11. Auto-Create or Update Customer Profile
-    let customerProfile = await Customer.findOne({ phone: normalizedPrimary });
+    // 11. Auto-create or update Customer Profile
+    let customerProfile = await CustomerRepo.findByPhone(normalizedPrimary);
     if (!customerProfile) {
       const custRand = Math.random().toString(36).substring(2, 7).toUpperCase();
-      customerProfile = await Customer.create({
+      customerProfile = await CustomerRepo.create({
         customerId: `TS-CUST-${custRand}`,
         name: customerName.trim(),
         phone: normalizedPrimary,
@@ -256,7 +284,7 @@ router.post('/', optionalAuth, async (req, res) => {
         imoPhone: finalImoPhone,
         email: (customerEmail || '').trim(),
         shippingAddress: shippingAddress.trim(),
-        division: (division || '').trim(),
+        division: (division || 'Dhaka').trim(),
         district: district.trim(),
         area: area.trim(),
         street: (street || '').trim(),
@@ -267,41 +295,42 @@ router.post('/', optionalAuth, async (req, res) => {
         whatsappConsent: whatsappConsent !== false,
         ordersCount: 1,
         totalSpent: total,
-        firstOrderAt: new Date(),
-        lastOrderAt: new Date()
+        firstOrderAt: new Date().toISOString(),
+        lastOrderAt: new Date().toISOString()
       });
     } else {
-      customerProfile.ordersCount += 1;
-      customerProfile.totalSpent += total;
-      customerProfile.lastOrderAt = new Date();
-      if (customerName) customerProfile.name = customerName.trim();
-      if (finalWhatsappPhone) customerProfile.whatsappPhone = finalWhatsappPhone;
-      if (finalImoPhone) customerProfile.imoPhone = finalImoPhone;
-      if (customerEmail) customerProfile.email = customerEmail.trim();
-      if (shippingAddress) customerProfile.shippingAddress = shippingAddress.trim();
-      if (division) customerProfile.division = division.trim();
-      if (district) customerProfile.district = district.trim();
-      if (area) customerProfile.area = area.trim();
-      if (street) customerProfile.street = street.trim();
-      if (house) customerProfile.house = house.trim();
-      if (latitude) customerProfile.latitude = Number(latitude);
-      if (longitude) customerProfile.longitude = Number(longitude);
-      customerProfile.isPrimarySameAsWhatsapp = sameAsPrimary;
-      if (whatsappConsent !== undefined) customerProfile.whatsappConsent = Boolean(whatsappConsent);
-      await customerProfile.save();
+      customerProfile = await CustomerRepo.updateById(customerProfile.id, {
+        ordersCount: customerProfile.ordersCount + 1,
+        totalSpent: customerProfile.totalSpent + total,
+        lastOrderAt: new Date().toISOString(),
+        name: customerName.trim(),
+        ...(finalWhatsappPhone ? { whatsappPhone: finalWhatsappPhone } : {}),
+        ...(finalImoPhone ? { imoPhone: finalImoPhone } : {}),
+        ...(customerEmail ? { email: customerEmail.trim() } : {}),
+        shippingAddress: shippingAddress.trim(),
+        ...(division ? { division: division.trim() } : {}),
+        district: district.trim(),
+        area: area.trim(),
+        ...(street ? { street: street.trim() } : {}),
+        ...(house ? { house: house.trim() } : {}),
+        ...(latitude ? { latitude: Number(latitude) } : {}),
+        ...(longitude ? { longitude: Number(longitude) } : {}),
+        isPrimarySameAsWhatsapp: sameAsPrimary,
+        whatsappConsent: whatsappConsent !== false
+      });
     }
 
-    // 12. Determine address verification status
+    // 12. Address verification status
     const verifiedStatus = (addressVerificationStatus === 'google_verified' || (latitude && longitude))
       ? 'google_verified'
       : 'manual_fallback';
 
-    // 13. Create Order document
-    const order = await Order.create({
+    // 13. Create Order in Supabase
+    const order = await OrderRepo.create({
       orderId,
       memoSerial,
       customer: req.user ? req.user.id : null,
-      customerProfile: customerProfile._id,
+      customerProfile: customerProfile.id,
       customerName: customerName.trim(),
       customerEmail: (customerEmail || '').trim(),
       customerPhone: normalizedPrimary,
@@ -309,9 +338,9 @@ router.post('/', optionalAuth, async (req, res) => {
       imoPhone: finalImoPhone,
       isPrimarySameAsWhatsapp: sameAsPrimary,
       whatsappConsent: whatsappConsent !== false,
-      whatsappConsentAt: (whatsappConsent !== false) ? new Date() : null,
+      whatsappConsentAt: whatsappConsent !== false ? new Date().toISOString() : null,
       shippingAddress: shippingAddress.trim(),
-      division: (division || '').trim(),
+      division: (division || 'Dhaka').trim(),
       district: district.trim(),
       area: area.trim(),
       street: (street || '').trim(),
@@ -333,26 +362,21 @@ router.post('/', optionalAuth, async (req, res) => {
         {
           status: 'Pending',
           note: 'Order successfully placed. Automated fulfillment pipeline queued.',
-          changedAt: new Date()
+          changedAt: new Date().toISOString()
         }
       ]
     });
 
-    // Link order to customer profile
-    await Customer.findByIdAndUpdate(customerProfile._id, {
-      $push: { orders: order._id }
-    });
+    // 14. Queue background tasks (PDF, WhatsApp, Sheets, Email)
+    if (!process.env.VERCEL) {
+      orderOutboxQueue.enqueue(order.id);
+    }
 
-    // 14. Non-Blocking Async Queue Execution:
-    // Generates PDF memo, delivers to WhatsApp via Cloud API, and syncs 28 columns to Google Sheets
-    orderOutboxQueue.enqueue(order._id);
-
-    // 15. Formulate preview links for instantaneous customer feedback
+    // 15. Build WhatsApp preview links
     const waMessage = formatWhatsAppMessage(order, settings);
     const customerWaLink = finalWhatsappPhone ? generateWhatsAppLink(finalWhatsappPhone, waMessage) : null;
     const adminWaLink = settings.adminWhatsapp ? generateWhatsAppLink(settings.adminWhatsapp, waMessage) : null;
 
-    // Sub-second non-blocking response
     res.status(201).json({
       success: true,
       message: 'Order placed successfully! Memo generated.',
@@ -371,30 +395,21 @@ router.post('/', optionalAuth, async (req, res) => {
       whatsappLink: customerWaLink,
       adminWhatsappLink: adminWaLink
     });
-
   } catch (error) {
     console.error('Order placement fatal error:', error);
-
-    // Rollback stock reductions
     for (const item of updatedProducts) {
-      try {
-        await Product.updateOne(
-          { _id: item.productId },
-          { $inc: { stock: item.quantity } }
-        );
-      } catch (rbErr) {
-        console.error('Stock rollback failed:', rbErr);
-      }
+      await ProductRepo.incrementStock(item.productId, item.quantity).catch(() => {});
     }
-
-    res.status(500).json({
+    res.status(error.statusCode || 500).json({
       success: false,
-      message: 'Failed to complete order. ' + (error.message || 'Please try again.')
+      message: error.statusCode === 503
+        ? error.message
+        : 'Failed to complete order. ' + (error.message || 'Please try again.')
     });
   }
 });
 
-// PUT /api/orders/customer-contact - Customer Contact Editing (Primary Phone, WhatsApp, IMO)
+// PUT /api/orders/customer-contact
 router.put('/customer-contact', optionalAuth, async (req, res) => {
   try {
     const {
@@ -411,18 +426,15 @@ router.put('/customer-contact', optionalAuth, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Order ID or Memo Serial is required.' });
     }
 
-    const order = await Order.findOne(buildOrderLookup(orderIdentifier));
+    const order = await OrderRepo.findByIdentifier(orderIdentifier);
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
-    // Security check: Admin, Order owner, matching memoAccessToken, or verified registered phone
     const isAdminUser = req.user && req.user.role === 'admin';
-    const isOwner = req.user && order.customer && req.user.id.toString() === order.customer.toString();
+    const isOwner = req.user && order.customer && req.user.id === order.customer;
     const hasToken = token && order.memoAccessToken && token === order.memoAccessToken;
-    const cleanCurPhone = (currentPhone || '').replace(/[^0-9]/g, '');
-    const cleanCustPhone = (order.customerPhone || '').replace(/[^0-9]/g, '');
-    const hasPhoneMatch = cleanCurPhone.length >= 10 && cleanCustPhone.endsWith(cleanCurPhone.slice(-10));
+    const hasPhoneMatch = phoneMatches(order.customerPhone, currentPhone);
 
     if (!isAdminUser && !isOwner && !hasToken && !hasPhoneMatch) {
       return res.status(403).json({
@@ -431,7 +443,6 @@ router.put('/customer-contact', optionalAuth, async (req, res) => {
       });
     }
 
-    // Validate new Primary Phone if specified
     let updatedPrimary = order.customerPhone;
     if (primaryPhone) {
       const norm = normalizeBDPhone(primaryPhone);
@@ -444,9 +455,10 @@ router.put('/customer-contact', optionalAuth, async (req, res) => {
       updatedPrimary = norm;
     }
 
-    // Validate new WhatsApp Phone if specified
     let updatedWhatsapp = order.whatsappPhone;
-    const sameAsPrimary = isPrimarySameAsWhatsapp !== undefined ? Boolean(isPrimarySameAsWhatsapp) : order.isPrimarySameAsWhatsapp;
+    const sameAsPrimary = isPrimarySameAsWhatsapp !== undefined
+      ? Boolean(isPrimarySameAsWhatsapp)
+      : order.isPrimarySameAsWhatsapp;
     if (sameAsPrimary) {
       updatedWhatsapp = updatedPrimary;
     } else if (whatsappPhone !== undefined) {
@@ -464,15 +476,11 @@ router.put('/customer-contact', optionalAuth, async (req, res) => {
       }
     }
 
-    // Validate new IMO Phone if specified
     let updatedImo = order.imoPhone;
     if (imoPhone !== undefined) {
       if (imoPhone.trim()) {
         if (!isValidImoPhone(imoPhone)) {
-          return res.status(400).json({
-            success: false,
-            message: 'Invalid new IMO number format.'
-          });
+          return res.status(400).json({ success: false, message: 'Invalid new IMO number format.' });
         }
         updatedImo = imoPhone.trim();
       } else {
@@ -484,76 +492,67 @@ router.put('/customer-contact', optionalAuth, async (req, res) => {
     const previousWhatsapp = order.whatsappPhone;
     const previousImo = order.imoPhone;
 
-    // Apply updates to Order
-    order.customerPhone = updatedPrimary;
-    order.whatsappPhone = updatedWhatsapp;
-    order.imoPhone = updatedImo;
-    order.isPrimarySameAsWhatsapp = sameAsPrimary;
-    await order.save();
+    const updatedOrder = await OrderRepo.updateById(order.id, {
+      customerPhone: updatedPrimary,
+      whatsappPhone: updatedWhatsapp,
+      imoPhone: updatedImo,
+      isPrimarySameAsWhatsapp: sameAsPrimary
+    });
 
-    // Audit changes and update Customer Profile
     if (order.customerProfile) {
-      await Customer.findByIdAndUpdate(order.customerProfile, {
+      await CustomerRepo.updateById(order.customerProfile, {
         phone: updatedPrimary,
         whatsappPhone: updatedWhatsapp,
         imoPhone: updatedImo,
-        isPrimarySameAsWhatsapp: sameAsPrimary,
-        $push: {
-          contactHistory: {
-            changedAt: new Date(),
-            changedBy: isAdminUser ? 'admin' : (isOwner ? 'customer_account' : 'guest_verified'),
-            previousPhone,
-            newPhone: updatedPrimary,
-            previousWhatsapp,
-            newWhatsapp: updatedWhatsapp,
-            previousImo,
-            newImo: updatedImo
-          }
-        }
+        isPrimarySameAsWhatsapp: sameAsPrimary
+      });
+      await CustomerRepo.addContactHistory(order.customerProfile, {
+        changedAt: new Date().toISOString(),
+        changedBy: isAdminUser ? 'admin' : isOwner ? 'customer_account' : 'guest_verified',
+        previousPhone,
+        newPhone: updatedPrimary,
+        previousWhatsapp,
+        newWhatsapp: updatedWhatsapp,
+        previousImo,
+        newImo: updatedImo
       });
     }
 
-    // Re-sync updated row to Google Sheets
-    syncOrderToGoogleSheets(order).catch(err => console.error('Sheet update failed:', err));
+    syncOrderToGoogleSheets(updatedOrder).catch(err => console.error('Sheet update failed:', err));
 
     res.json({
       success: true,
       message: 'Contact details updated successfully.',
       order: {
-        orderId: order.orderId,
-        memoSerial: order.memoSerial,
-        customerPhone: order.customerPhone,
-        whatsappPhone: order.whatsappPhone,
-        imoPhone: order.imoPhone,
-        isPrimarySameAsWhatsapp: order.isPrimarySameAsWhatsapp
+        orderId: updatedOrder.orderId,
+        memoSerial: updatedOrder.memoSerial,
+        customerPhone: updatedOrder.customerPhone,
+        whatsappPhone: updatedOrder.whatsappPhone,
+        imoPhone: updatedOrder.imoPhone,
+        isPrimarySameAsWhatsapp: updatedOrder.isPrimarySameAsWhatsapp
       }
     });
-
   } catch (error) {
     console.error('Customer contact update error:', error);
-    res.status(500).json({ success: false, message: 'Failed to update contact details.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to update contact details.' });
   }
 });
 
-// GET /api/orders/:id/pdf - Direct PDF download for customer or admin
+// GET /api/orders/:id/pdf
 router.get('/:id/pdf', optionalAuth, async (req, res) => {
   try {
     const id = req.params.id;
     const { token: memoToken, phone: verifyPhone } = req.query;
-    const order = await Order.findOne(buildOrderLookup(id));
+    const order = await OrderRepo.findByIdentifier(id);
 
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
-    // Authorization check
     const isAdminUser = req.user && req.user.role === 'admin';
-    const isOwner = req.user && order.customer && req.user.id.toString() === order.customer.toString();
+    const isOwner = req.user && order.customer && req.user.id === order.customer;
     const hasValidToken = Boolean(memoToken && order.memoAccessToken && memoToken === order.memoAccessToken);
-    const cleanVerify = (verifyPhone || '').replace(/[^0-9]/g, '');
-    const cleanCustomer = (order.customerPhone || '').replace(/[^0-9]/g, '');
-    const cleanWhatsapp = (order.whatsappPhone || '').replace(/[^0-9]/g, '');
-    const hasMatchingPhone = Boolean(cleanVerify.length >= 10 && (cleanCustomer.endsWith(cleanVerify.slice(-10)) || cleanWhatsapp.endsWith(cleanVerify.slice(-10))));
+    const hasMatchingPhone = phoneMatches(order.customerPhone, verifyPhone) || phoneMatches(order.whatsappPhone, verifyPhone);
 
     if (!isAdminUser && !isOwner && !hasValidToken && !hasMatchingPhone) {
       return res.status(403).json({
@@ -563,17 +562,17 @@ router.get('/:id/pdf', optionalAuth, async (req, res) => {
       });
     }
 
-    const settings = await Settings.findOne() || {};
+    const settings = await SettingsRepo.get();
     let pdfFilePath = order.memoPdfPath;
 
-    // Generate PDF if not yet cached or if file is missing
     if (!pdfFilePath || !fs.existsSync(pdfFilePath)) {
       const generated = await generateOrderMemoPdf(order, settings);
       pdfFilePath = generated.filePath;
-      order.memoPdfPath = pdfFilePath;
-      order.memoPdfUrl = `/memos/${generated.fileName}`;
-      order.memoPdfGeneratedAt = new Date();
-      await order.save();
+      await OrderRepo.updateById(order.id, {
+        memoPdfPath: pdfFilePath,
+        memoPdfUrl: `/memos/${generated.fileName}`,
+        memoPdfGeneratedAt: new Date().toISOString()
+      });
     }
 
     const downloadFileName = `TechStation-Memo-${order.memoSerial || order.orderId}.pdf`;
@@ -582,21 +581,20 @@ router.get('/:id/pdf', optionalAuth, async (req, res) => {
     return res.sendFile(pdfFilePath);
   } catch (err) {
     console.error('PDF download error:', err);
-    res.status(500).json({ success: false, message: 'Failed to serve memo PDF.' });
+    res.status(err.statusCode || 500).json({ success: false, message: 'Failed to serve memo PDF.' });
   }
 });
 
-// POST /api/orders/:id/resync - Admin manual pipeline trigger (retry PDF, WhatsApp, or Google Sheet)
+// POST /api/orders/:id/resync - Admin manual pipeline trigger
 router.post('/:id/resync', verifyToken, isAdmin, async (req, res) => {
   try {
-    const id = req.params.id;
-    const order = await Order.findOne(buildOrderLookup(id));
+    const order = await OrderRepo.findByIdentifier(req.params.id);
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
-    await orderOutboxQueue.processImmediately(order._id);
-    const refreshed = await Order.findById(order._id);
+    await orderOutboxQueue.processImmediately(order.id);
+    const refreshed = await OrderRepo.findById(order.id);
 
     res.json({
       success: true,
@@ -605,34 +603,34 @@ router.post('/:id/resync', verifyToken, isAdmin, async (req, res) => {
     });
   } catch (error) {
     console.error('Order resync error:', error);
-    res.status(500).json({ success: false, message: 'Failed to reprocess order pipeline.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to reprocess order pipeline.' });
   }
 });
 
-// GET /api/orders/settings - Public store settings & shipping rates for checkout
+// GET /api/orders/settings - Public store settings & shipping rates
 router.get('/settings', async (req, res) => {
   try {
-    const settings = await Settings.findOne() || {};
+    const settings = await SettingsRepo.get();
     res.json({
       success: true,
       settings: {
-        storeName: settings.storeName || 'Tech Station',
-        tagline: settings.tagline || 'Powering Your Digital World.',
-        supportPhone: settings.supportPhone || '+880 1700-123456',
-        supportEmail: settings.supportEmail || 'support@techstation.com',
-        storeAddress: settings.storeAddress || 'House 14, Road 11, Banani, Dhaka-1213, Bangladesh',
-        adminWhatsapp: settings.adminWhatsapp || '+8801700123456',
-        insideDhakaShippingFee: settings.insideDhakaShippingFee !== undefined ? settings.insideDhakaShippingFee : 60,
-        outsideDhakaShippingFee: settings.outsideDhakaShippingFee !== undefined ? settings.outsideDhakaShippingFee : 120,
-        freeShippingThreshold: settings.freeShippingThreshold !== undefined ? settings.freeShippingThreshold : 5000
+        storeName: settings.storeName,
+        tagline: settings.tagline,
+        supportPhone: settings.supportPhone,
+        supportEmail: settings.supportEmail,
+        storeAddress: settings.storeAddress,
+        adminWhatsapp: settings.adminWhatsapp,
+        insideDhakaShippingFee: settings.insideDhakaShippingFee,
+        outsideDhakaShippingFee: settings.outsideDhakaShippingFee,
+        freeShippingThreshold: settings.freeShippingThreshold
       }
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to load store settings.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to load store settings.' });
   }
 });
 
-// POST /api/orders/lookup-customer - Recognize returning customer for fast checkout prefill
+// POST /api/orders/lookup-customer
 router.post('/lookup-customer', async (req, res) => {
   try {
     const { phone } = req.body;
@@ -640,35 +638,49 @@ router.post('/lookup-customer', async (req, res) => {
     const cleanDigits = normalizeBDPhone(phone);
     if (!cleanDigits) return res.json({ success: true, found: false });
 
-    const customer = await Customer.findOne({ phone: cleanDigits }).select(
-      'name phone whatsappPhone imoPhone shippingAddress division district area street house latitude longitude isPrimarySameAsWhatsapp email'
-    );
+    const customer = await CustomerRepo.findByPhone(cleanDigits);
     if (!customer) {
       return res.json({ success: true, found: false });
     }
-    res.json({ success: true, found: true, customer });
+    res.json({
+      success: true,
+      found: true,
+      customer: {
+        name: customer.name,
+        phone: customer.phone,
+        whatsappPhone: customer.whatsappPhone,
+        imoPhone: customer.imoPhone,
+        shippingAddress: customer.shippingAddress,
+        division: customer.division,
+        district: customer.district,
+        area: customer.area,
+        street: customer.street,
+        house: customer.house,
+        latitude: customer.latitude,
+        longitude: customer.longitude,
+        isPrimarySameAsWhatsapp: customer.isPrimarySameAsWhatsapp,
+        email: customer.email
+      }
+    });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 });
 
 // GET /api/orders/my-orders - Logged-in customer orders
 router.get('/my-orders', verifyToken, async (req, res) => {
   try {
-    const orders = await Order.find({ customer: req.user.id }).sort({ createdAt: -1 });
+    const orders = await OrderRepo.list({ userId: req.user.id });
     res.json({ success: true, count: orders.length, orders });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to retrieve your order history.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to retrieve your order history.' });
   }
 });
 
-// GET /api/orders/:id/confirmation - Order confirmation summary for Page 1
+// GET /api/orders/:id/confirmation
 router.get('/:id/confirmation', async (req, res) => {
   try {
-    const id = req.params.id;
-    const order = await Order.findOne(buildOrderLookup(id))
-      .select('orderId memoSerial memoAccessToken customerName customerPhone total paymentMethod paymentStatus status createdAt shippingFee memoPdfUrl whatsappNotification googleSheetSync');
-
+    const order = await OrderRepo.findByIdentifier(req.params.id);
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
@@ -691,38 +703,26 @@ router.get('/:id/confirmation', async (req, res) => {
       }
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Failed to retrieve order confirmation.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Failed to retrieve order confirmation.' });
   }
 });
 
-// GET /api/orders/:id/memo - Retrieve full memo details for print / PDF with security verification
+// GET /api/orders/:id/memo
 router.get('/:id/memo', optionalAuth, async (req, res) => {
   try {
-    const id = req.params.id;
     const { token: memoToken, phone: verifyPhone } = req.query;
-
-    const order = await Order.findOne(buildOrderLookup(id));
+    const order = await OrderRepo.findByIdentifier(req.params.id);
 
     if (!order) {
       return res.status(404).json({ success: false, message: 'Order memo not found.' });
     }
 
-    // Verify access rights:
-    // 1. Logged in admin
     const isAdminUser = req.user && req.user.role === 'admin';
-    // 2. Logged in customer who placed the order
-    const isOwner = req.user && order.customer && req.user.id.toString() === order.customer.toString();
-    // 3. Guest with valid memoAccessToken
+    const isOwner = req.user && order.customer && req.user.id === order.customer;
     const hasValidToken = Boolean(memoToken && order.memoAccessToken && memoToken === order.memoAccessToken);
-    // 4. Guest with phone number verification (matches last 10 digits)
-    const cleanVerify = (verifyPhone || '').replace(/[^0-9]/g, '');
-    const cleanCustomer = (order.customerPhone || '').replace(/[^0-9]/g, '');
-    const cleanWhatsapp = (order.whatsappPhone || '').replace(/[^0-9]/g, '');
-    const hasMatchingPhone = Boolean(cleanVerify.length >= 10 && (cleanCustomer.endsWith(cleanVerify.slice(-10)) || cleanWhatsapp.endsWith(cleanVerify.slice(-10))));
+    const hasMatchingPhone = phoneMatches(order.customerPhone, verifyPhone) || phoneMatches(order.whatsappPhone, verifyPhone);
 
-    const isAuthorized = isAdminUser || isOwner || hasValidToken || hasMatchingPhone;
-
-    if (!isAuthorized) {
+    if (!isAdminUser && !isOwner && !hasValidToken && !hasMatchingPhone) {
       return res.status(200).json({
         success: true,
         requiresVerification: true,
@@ -732,7 +732,7 @@ router.get('/:id/memo', optionalAuth, async (req, res) => {
       });
     }
 
-    const settings = await Settings.findOne() || {};
+    const settings = await SettingsRepo.get();
     const waMessage = formatWhatsAppMessage(order, settings);
     const waLink = generateWhatsAppLink(order.whatsappPhone || order.customerPhone, waMessage);
 
@@ -744,17 +744,17 @@ router.get('/:id/memo', optionalAuth, async (req, res) => {
       whatsappLink: waLink,
       memoPdfDownloadUrl: `/api/orders/${order.orderId}/pdf${order.memoAccessToken ? `?token=${order.memoAccessToken}` : ''}`,
       settings: {
-        storeName: settings.storeName || 'Tech Station',
-        tagline: settings.tagline || 'Powering Your Digital World.',
-        supportPhone: settings.supportPhone || '+880 1700-123456',
-        supportEmail: settings.supportEmail || 'support@techstation.com',
-        storeAddress: settings.storeAddress || 'House 14, Road 11, Banani, Dhaka-1213, Bangladesh',
-        adminWhatsapp: settings.adminWhatsapp || '+8801700123456'
+        storeName: settings.storeName,
+        tagline: settings.tagline,
+        supportPhone: settings.supportPhone,
+        supportEmail: settings.supportEmail,
+        storeAddress: settings.storeAddress,
+        adminWhatsapp: settings.adminWhatsapp
       }
     });
   } catch (error) {
     console.error('Memo retrieval error:', error);
-    res.status(500).json({ success: false, message: 'Error retrieving invoice memo.' });
+    res.status(error.statusCode || 500).json({ success: false, message: 'Error retrieving invoice memo.' });
   }
 });
 

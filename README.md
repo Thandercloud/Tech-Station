@@ -29,6 +29,16 @@ Tech Station is a full-stack, bilingual (English & Bangla) e-commerce platform b
 
 ---
 
+## Database Setup (Supabase)
+
+MongoDB/Mongoose has been completely removed. All API routes (`/api/auth`, `/api/products`, `/api/categories`, `/api/orders`, `/api/admin`) run strictly on **Supabase PostgreSQL** via `server/repositories/supabaseRepo.js`.
+
+1. Open the SQL Editor for project `texgscrozgbeyoftzdiw`:
+   https://supabase.com/dashboard/project/texgscrozgbeyoftzdiw/sql/new
+2. Paste and execute [`server/db/supabase_schema.sql`](server/db/supabase_schema.sql).
+   This creates all tables, indexes, atomic RPC functions (`next_memo_serial`, `decrement_product_stock`, `increment_product_stock`), Row Level Security (RLS) policies, and initial catalog seed rows idempotently.
+3. Add `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (server-only), `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_UMAMI_SCRIPT_URL`, `VITE_UMAMI_WEBSITE_ID`, and `JWT_SECRET` in Vercel Environment Variables.
+
 ## Environment Variables
 
 Copy `.env.example` to `.env.local` (or configure in **Vercel → Settings → Environment Variables**):

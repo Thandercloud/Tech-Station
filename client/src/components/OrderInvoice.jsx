@@ -215,7 +215,7 @@ export default function OrderInvoice({ order, settings, defaultLang = 'en' }) {
                   <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0', background: idx % 2 === 0 ? '#ffffff' : '#f8fafc' }}>
                     <td style={{ padding: '0.75rem 1rem', color: '#64748b' }}>{idx + 1}</td>
                     <td style={{ padding: '0.75rem 1rem', fontFamily: 'monospace', fontWeight: 600, color: '#475569' }}>
-                      {item.sku || 'BGC-GEN'}
+                      {item.sku || 'TS-GEN'}
                     </td>
                     <td style={{ padding: '0.75rem 1rem', fontWeight: 600, color: '#0f172a' }}>
                       {displayName}

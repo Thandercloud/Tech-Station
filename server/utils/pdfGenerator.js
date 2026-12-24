@@ -19,7 +19,7 @@ function ensureMemosDir() {
 
 /**
  * Generates an official Tech Station A4 PDF Order Memo
- * @param {Object} order - Mongoose Order document or plain object
+ * @param {Object} order - Order object from Supabase repository
  * @param {Object} settings - Store settings object
  * @returns {Promise<{ filePath: string, fileName: string, buffer: Buffer }>}
  */

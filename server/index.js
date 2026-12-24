@@ -4,11 +4,8 @@ import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
-import mongoose from 'mongoose';
-import { connectDB } from './config/db.js';
-import { seedDatabase } from './seed.js';
-import Product from './models/Product.js';
-import Settings from './models/Settings.js';
+import { isSupabaseConfigured, checkSupabaseHealth } from './config/supabase.js';
+import { SettingsRepo } from './repositories/supabaseRepo.js';
 import { generalLimiter, authLimiter, orderLimiter } from './middleware/rateLimiter.js';
 
 import authRoutes from './routes/authRoutes.js';
@@ -24,22 +21,6 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 5000;
-
-// Connect to database & Auto-seed initial catalog if fresh
-const initDB = async () => {
-  const connected = await connectDB();
-  if (!connected) return;
-  try {
-    const productCount = await Product.countDocuments();
-    if (productCount === 0) {
-      console.log('Database empty. Auto-seeding initial Tech Station catalog...');
-      await seedDatabase(false);
-    }
-  } catch (err) {
-    console.warn('Auto-seed check notice:', err.message);
-  }
-};
-initDB();
 
 // Security Headers Middleware
 app.use((req, res, next) => {
@@ -66,22 +47,33 @@ if (process.env.NODE_ENV !== 'production') {
   });
 }
 
-// Public Store Settings Route (Accessible to guests for checkout and shipping rates)
+// Fast-fail when Supabase is not configured on the server
+const requireSupabase = (req, res, next) => {
+  if (!isSupabaseConfigured()) {
+    return res.status(503).json({
+      success: false,
+      message: 'Supabase is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_ANON_KEY) in environment variables.'
+    });
+  }
+  next();
+};
+
+// Public Store Settings Route (safe non-sensitive defaults when DB is unavailable)
 app.get('/api/settings', async (req, res) => {
   try {
-    const settings = mongoose.connection.readyState === 1 ? (await Settings.findOne() || {}) : {};
+    const settings = isSupabaseConfigured() ? await SettingsRepo.get() : null;
     res.json({
       success: true,
       settings: {
-        storeName: settings.storeName || 'Tech Station',
-        tagline: settings.tagline || 'Powering Your Digital World.',
-        supportPhone: settings.supportPhone || '+880 1700-123456',
-        supportEmail: settings.supportEmail || 'support@techstation.com',
-        storeAddress: settings.storeAddress || 'House 14, Road 11, Banani, Dhaka-1213, Bangladesh',
-        adminWhatsapp: settings.adminWhatsapp || '+8801700123456',
-        insideDhakaShippingFee: settings.insideDhakaShippingFee !== undefined ? settings.insideDhakaShippingFee : 60,
-        outsideDhakaShippingFee: settings.outsideDhakaShippingFee !== undefined ? settings.outsideDhakaShippingFee : 120,
-        freeShippingThreshold: settings.freeShippingThreshold !== undefined ? settings.freeShippingThreshold : 5000
+        storeName: settings?.storeName || 'Tech Station',
+        tagline: settings?.tagline || 'Powering Your Digital World.',
+        supportPhone: settings?.supportPhone || '+880 1700-123456',
+        supportEmail: settings?.supportEmail || 'support@techstation.com',
+        storeAddress: settings?.storeAddress || 'House 14, Road 11, Banani, Dhaka-1213, Bangladesh',
+        adminWhatsapp: settings?.adminWhatsapp || '+8801700123456',
+        insideDhakaShippingFee: settings?.insideDhakaShippingFee ?? 60,
+        outsideDhakaShippingFee: settings?.outsideDhakaShippingFee ?? 120,
+        freeShippingThreshold: settings?.freeShippingThreshold ?? 5000
       }
     });
   } catch (error) {
@@ -89,31 +81,22 @@ app.get('/api/settings', async (req, res) => {
   }
 });
 
-// Fast-fail on Vercel when MongoDB is not configured (prevents 504 timeouts)
-const requireDatabase = (req, res, next) => {
-  if (process.env.VERCEL && mongoose.connection.readyState !== 1) {
-    return res.status(503).json({
-      success: false,
-      message: 'Database not configured. Please connect MongoDB or migrate routes to Supabase.'
-    });
-  }
-  next();
-};
+// API Routes (100% Supabase-backed)
+app.use('/api/auth', authLimiter, requireSupabase, authRoutes);
+app.use('/api/products', requireSupabase, productRoutes);
+app.use('/api/categories', requireSupabase, categoryRoutes);
+app.use('/api/orders', orderLimiter, requireSupabase, orderRoutes);
+app.use('/api/admin', requireSupabase, adminRoutes);
 
-// API Routes with targeted rate limits
-app.use('/api/auth', authLimiter, requireDatabase, authRoutes);
-app.use('/api/products', requireDatabase, productRoutes);
-app.use('/api/categories', requireDatabase, categoryRoutes);
-app.use('/api/orders', orderLimiter, requireDatabase, orderRoutes);
-app.use('/api/admin', requireDatabase, adminRoutes);
-
-// Enhanced health check endpoint
-app.get('/api/health', (req, res) => {
-  const dbConnected = mongoose.connection.readyState === 1;
+// Health Check Endpoint
+app.get('/api/health', async (req, res) => {
+  const health = await checkSupabaseHealth();
   res.json({
     status: 'online',
     app: 'Tech Station API',
-    database: dbConnected ? 'connected' : 'disconnected',
+    backend: 'supabase',
+    database: health.connected ? 'connected' : health.configured ? 'error' : 'not_configured',
+    ...(health.error ? { detail: health.error } : {}),
     timestamp: new Date().toISOString()
   });
 });
@@ -140,7 +123,7 @@ app.get('*', (req, res) => {
           <head><title>Tech Station Server Active</title></head>
           <body style="font-family: sans-serif; padding: 2rem; text-align: center;">
             <h1>⚡ Tech Station API Server Running</h1>
-            <p>Frontend is currently running in development mode via Vite at <strong>http://localhost:3000</strong></p>
+            <p>Backend powered by Supabase. Run Vite dev server for frontend development.</p>
           </body>
         </html>
       `);
@@ -151,7 +134,7 @@ app.get('*', (req, res) => {
 // Global Error Handler
 app.use((err, req, res, next) => {
   console.error('Global Server Error:', err);
-  res.status(500).json({
+  res.status(err.statusCode || 500).json({
     success: false,
     message: err.message || 'Internal server error occurred.'
   });
@@ -162,9 +145,10 @@ export default app;
 
 if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL) {
   app.listen(PORT, () => {
-    console.log(`====================================================`);
+    console.log('====================================================');
     console.log(`🚀 Tech Station Server running on port ${PORT}`);
     console.log(`🌐 API Base URL: http://localhost:${PORT}/api`);
-    console.log(`====================================================`);
+    console.log(`🗄️  Backend: Supabase (${isSupabaseConfigured() ? 'configured' : 'missing env vars'})`);
+    console.log('====================================================');
   });
 }
