@@ -1,4 +1,5 @@
 import path from 'path';
+import os from 'os';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
@@ -24,9 +25,10 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Connect to MongoDB & Auto-seed initial catalog if fresh
+// Connect to database & Auto-seed initial catalog if fresh
 const initDB = async () => {
-  await connectDB();
+  const connected = await connectDB();
+  if (!connected) return;
   try {
     const productCount = await Product.countDocuments();
     if (productCount === 0) {
@@ -67,7 +69,7 @@ if (process.env.NODE_ENV !== 'production') {
 // Public Store Settings Route (Accessible to guests for checkout and shipping rates)
 app.get('/api/settings', async (req, res) => {
   try {
-    const settings = await Settings.findOne() || {};
+    const settings = mongoose.connection.readyState === 1 ? (await Settings.findOne() || {}) : {};
     res.json({
       success: true,
       settings: {
@@ -87,12 +89,23 @@ app.get('/api/settings', async (req, res) => {
   }
 });
 
+// Fast-fail on Vercel when MongoDB is not configured (prevents 504 timeouts)
+const requireDatabase = (req, res, next) => {
+  if (process.env.VERCEL && mongoose.connection.readyState !== 1) {
+    return res.status(503).json({
+      success: false,
+      message: 'Database not configured. Please connect MongoDB or migrate routes to Supabase.'
+    });
+  }
+  next();
+};
+
 // API Routes with targeted rate limits
-app.use('/api/auth', authLimiter, authRoutes);
-app.use('/api/products', productRoutes);
-app.use('/api/categories', categoryRoutes);
-app.use('/api/orders', orderLimiter, orderRoutes);
-app.use('/api/admin', adminRoutes);
+app.use('/api/auth', authLimiter, requireDatabase, authRoutes);
+app.use('/api/products', requireDatabase, productRoutes);
+app.use('/api/categories', requireDatabase, categoryRoutes);
+app.use('/api/orders', orderLimiter, requireDatabase, orderRoutes);
+app.use('/api/admin', requireDatabase, adminRoutes);
 
 // Enhanced health check endpoint
 app.get('/api/health', (req, res) => {
@@ -106,7 +119,9 @@ app.get('/api/health', (req, res) => {
 });
 
 // Serve generated PDF memos
-const memosPath = path.join(__dirname, 'public/memos');
+const memosPath = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'tech-station-memos')
+  : path.join(__dirname, 'public/memos');
 app.use('/memos', express.static(memosPath));
 
 // Serve frontend build in production

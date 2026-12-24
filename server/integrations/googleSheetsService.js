@@ -2,9 +2,11 @@ import { google } from 'googleapis';
 import Settings from '../models/Settings.js';
 import Order from '../models/Order.js';
 
-export const TARGET_SPREADSHEET_ID = '1RcZsL3YsQEhQqYqxaUQGqNjGLuRtFE7VsiqcCrwLwvg';
-export const TARGET_SHEET_GID = '0';
-export const TARGET_SPREADSHEET_URL = `https://docs.google.com/spreadsheets/d/${TARGET_SPREADSHEET_ID}/edit#gid=${TARGET_SHEET_GID}`;
+export const TARGET_SPREADSHEET_ID = process.env.GOOGLE_SHEETS_SPREADSHEET_ID || process.env.GOOGLE_SPREADSHEET_ID || '';
+export const TARGET_SHEET_GID = process.env.GOOGLE_SHEETS_GID || '0';
+export const TARGET_SPREADSHEET_URL = TARGET_SPREADSHEET_ID
+  ? `https://docs.google.com/spreadsheets/d/${TARGET_SPREADSHEET_ID}/edit#gid=${TARGET_SHEET_GID}`
+  : '';
 
 export const SHEET_28_HEADERS = [
   'Order Date',
@@ -97,8 +99,8 @@ export function formatOrderToRowValues(order) {
  * Creates authenticated Google Sheets API client if service account is configured
  */
 function getGoogleSheetsClient() {
-  const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-  let privateKey = process.env.GOOGLE_PRIVATE_KEY;
+  const email = process.env.GOOGLE_SHEETS_CLIENT_EMAIL || process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+  let privateKey = process.env.GOOGLE_SHEETS_PRIVATE_KEY || process.env.GOOGLE_PRIVATE_KEY;
 
   if (!email || !privateKey) {
     return null;
@@ -126,14 +128,14 @@ function getGoogleSheetsClient() {
 export async function syncOrderToGoogleSheets(order) {
   try {
     const settings = await Settings.findOne() || {};
-    const spreadsheetId = process.env.GOOGLE_SPREADSHEET_ID || TARGET_SPREADSHEET_ID;
+    const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID || process.env.GOOGLE_SPREADSHEET_ID || TARGET_SPREADSHEET_ID;
     const webhookUrl = settings.googleSheetWebhookUrl || process.env.GOOGLE_SHEET_WEBHOOK_URL;
     const sheetsClient = getGoogleSheetsClient();
 
     const rowValues = formatOrderToRowValues(order);
 
     // Option A: Direct Google Sheets API via Service Account
-    if (sheetsClient) {
+    if (sheetsClient && spreadsheetId) {
       console.log(`[GoogleSheets API] Synchronizing order #${order.orderId} via Google Service Account...`);
 
       // 1. Check if headers exist, prepend if sheet is blank

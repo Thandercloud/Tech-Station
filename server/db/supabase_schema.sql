@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS public.settings (
     store_name VARCHAR(120) DEFAULT 'Tech Station',
     tagline VARCHAR(255) DEFAULT 'Powering Your Digital World.',
     support_phone VARCHAR(50) DEFAULT '+8801326249626',
-    support_email VARCHAR(120) DEFAULT 'mkmahin986@gmail.com',
+    support_email VARCHAR(120) DEFAULT 'support@techstation.com',
     store_address TEXT DEFAULT 'House 14, Road 11, Banani, Dhaka-1213, Bangladesh',
     admin_whatsapp VARCHAR(50) DEFAULT '+8801326249626',
     inside_dhaka_shipping_fee NUMERIC(10, 2) DEFAULT 60,

@@ -623,15 +623,17 @@ export default function AdminDashboard() {
         </div>
 
         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          <a
-            href="https://docs.google.com/spreadsheets/d/1RcZsL3YsQEhQqYqxaUQGqNjGLuRtFE7VsiqcCrwLwvg/edit#gid=0"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn btn-primary"
-            style={{ fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', textDecoration: 'none', fontWeight: 700 }}
-          >
-            <FileSpreadsheet size={16} /> Open Google Sheet
-          </a>
+          {settingsForm.googleSheetWebhookUrl && settingsForm.googleSheetWebhookUrl.includes('docs.google.com/spreadsheets') && (
+            <a
+              href={settingsForm.googleSheetWebhookUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-primary"
+              style={{ fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem', textDecoration: 'none', fontWeight: 700 }}
+            >
+              <FileSpreadsheet size={16} /> Open Google Sheet
+            </a>
+          )}
           <Link to="/" className="btn btn-outline" style={{ fontSize: '0.85rem' }}>
             Storefront
           </Link>

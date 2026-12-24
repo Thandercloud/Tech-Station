@@ -39,7 +39,7 @@ function setupHeaders(sheet) {
     sheet.appendRow(headers);
     var headerRange = sheet.getRange(1, 1, 1, headers.length);
     headerRange.setBackground("#0f172a");
-    headerRange.setFontColor("#f97316");
+    headerRange.setFontColor("#2563eb");
     headerRange.setFontWeight("bold");
     sheet.setFrozenRows(1);
   }

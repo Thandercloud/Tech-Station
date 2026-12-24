@@ -90,6 +90,7 @@ export default function Footer() {
             <li><Link to="/products" style={{ color: 'var(--text-secondary)', textDecoration: 'none' }}>{t('shop')}</Link></li>
             <li><Link to="/cart" style={{ color: 'var(--text-secondary)', textDecoration: 'none' }}>{t('cart')}</Link></li>
             <li><Link to="/checkout" style={{ color: 'var(--text-secondary)', textDecoration: 'none' }}>{t('checkout')}</Link></li>
+            <li><Link to="/tracking" style={{ color: 'var(--text-secondary)', textDecoration: 'none' }}>{t('orderTracking')}</Link></li>
             <li><Link to="/login" style={{ color: 'var(--text-secondary)', textDecoration: 'none' }}>{t('login')}</Link></li>
           </ul>
         </div>

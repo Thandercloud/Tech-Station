@@ -376,7 +376,7 @@ export default function MemoPage() {
               }}>
                 {t('invoiceMemo')}
               </div>
-              <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#FF6B00' }}>
+              <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#2563EB' }}>
                 {t('memoSerial')}: {order.memoSerial}
               </div>
               <div style={{ fontSize: '0.85rem', color: '#334155', fontWeight: 700 }}>
@@ -515,7 +515,7 @@ export default function MemoPage() {
                 color: '#0F172A'
               }}>
                 <span>{t('grandTotal')}:</span>
-                <span style={{ color: '#FF6B00' }}>{formatCurrency(order.total)}</span>
+                <span style={{ color: '#2563EB' }}>{formatCurrency(order.total)}</span>
               </div>
               <div style={{ marginTop: '0.4rem', textAlign: 'right', fontSize: '0.76rem', color: '#64748B' }}>
                 {t('paymentStatus')}: <strong>{order.paymentStatus || 'Unpaid (COD)'}</strong> | {t('orderStatus')}: <strong>{order.status}</strong>

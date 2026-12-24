@@ -1,14 +1,20 @@
 import PDFDocument from 'pdfkit';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const MEMOS_DIR = path.join(__dirname, '../public/memos');
-if (!fs.existsSync(MEMOS_DIR)) {
-  fs.mkdirSync(MEMOS_DIR, { recursive: true });
+const MEMOS_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'tech-station-memos')
+  : path.join(__dirname, '../public/memos');
+
+function ensureMemosDir() {
+  if (!fs.existsSync(MEMOS_DIR)) {
+    fs.mkdirSync(MEMOS_DIR, { recursive: true });
+  }
 }
 
 /**
@@ -20,6 +26,7 @@ if (!fs.existsSync(MEMOS_DIR)) {
 export async function generateOrderMemoPdf(order, settings = {}) {
   return new Promise((resolve, reject) => {
     try {
+      ensureMemosDir();
       const doc = new PDFDocument({
         size: 'A4',
         margin: 36,
@@ -56,14 +63,14 @@ export async function generateOrderMemoPdf(order, settings = {}) {
       }
 
       // Brand Title
-      doc.fillColor('#F36B21').font('Helvetica-Bold').fontSize(22).text(storeName, 94, 38);
+      doc.fillColor('#2563EB').font('Helvetica-Bold').fontSize(22).text(storeName, 94, 38);
       doc.fillColor('#777777').font('Helvetica').fontSize(9).text(tagline, 94, 62);
       doc.fontSize(8).fillColor('#666666').text(storeAddress, 94, 74);
       doc.text(`Helpline: ${supportPhone} | Email: ${supportEmail}`, 94, 85);
 
       // Official Memo Badge (Right aligned)
-      doc.rect(380, 36, 179, 58).fillAndStroke('#FFF1E8', '#F36B21');
-      doc.fillColor('#F36B21').font('Helvetica-Bold').fontSize(11).text('OFFICIAL ORDER MEMO', 390, 44, { width: 160, align: 'center' });
+      doc.rect(380, 36, 179, 58).fillAndStroke('#EFF6FF', '#2563EB');
+      doc.fillColor('#2563EB').font('Helvetica-Bold').fontSize(11).text('OFFICIAL ORDER MEMO', 390, 44, { width: 160, align: 'center' });
       doc.fillColor('#202020').font('Helvetica-Bold').fontSize(9).text(`Serial: ${order.memoSerial}`, 390, 60, { width: 160, align: 'center' });
       doc.font('Helvetica').fontSize(8).fillColor('#555555').text(`Order ID: #${order.orderId}`, 390, 74, { width: 160, align: 'center' });
 
@@ -79,7 +86,7 @@ export async function generateOrderMemoPdf(order, settings = {}) {
 
       // Left Column: Customer Details
       doc.rect(36, 115, 255, 105).fillAndStroke('#FAFAFA', '#E8E8E5');
-      doc.fillColor('#F36B21').font('Helvetica-Bold').fontSize(9).text('CUSTOMER & CONTACT', 46, 123);
+      doc.fillColor('#2563EB').font('Helvetica-Bold').fontSize(9).text('CUSTOMER & CONTACT', 46, 123);
       doc.fillColor('#202020').font('Helvetica-Bold').fontSize(10).text(order.customerName || 'Customer', 46, 137);
 
       doc.font('Helvetica').fontSize(8.5).fillColor('#444444');
@@ -94,7 +101,7 @@ export async function generateOrderMemoPdf(order, settings = {}) {
 
       // Right Column: Delivery Details
       doc.rect(304, 115, 255, 105).fillAndStroke('#FAFAFA', '#E8E8E5');
-      doc.fillColor('#F36B21').font('Helvetica-Bold').fontSize(9).text('DELIVERY & ORDER META', 314, 123);
+      doc.fillColor('#2563EB').font('Helvetica-Bold').fontSize(9).text('DELIVERY & ORDER META', 314, 123);
 
       doc.font('Helvetica').fontSize(8.5).fillColor('#444444');
       doc.text(`Order Date: ${dateFormatted}`, 314, 137);
@@ -150,7 +157,7 @@ export async function generateOrderMemoPdf(order, settings = {}) {
 
       // Payment Box (Left)
       doc.rect(36, summaryTop, 260, 88).fillAndStroke('#FAFAFA', '#E8E8E5');
-      doc.fillColor('#F36B21').font('Helvetica-Bold').fontSize(9).text('PAYMENT DETAILS', 46, summaryTop + 8);
+      doc.fillColor('#2563EB').font('Helvetica-Bold').fontSize(9).text('PAYMENT DETAILS', 46, summaryTop + 8);
       doc.fillColor('#202020').font('Helvetica-Bold').fontSize(8.5).text(`Method: ${order.paymentMethod || 'Cash on Delivery (COD)'}`, 46, summaryTop + 24);
       doc.font('Helvetica').fontSize(8).fillColor('#555555').text(`Payment Status: ${order.paymentStatus || 'Unpaid (Collect Cash on Delivery)'}`, 46, summaryTop + 38);
       doc.text(`Order Status: ${order.status || 'Pending'}`, 46, summaryTop + 50);
@@ -172,8 +179,8 @@ export async function generateOrderMemoPdf(order, settings = {}) {
       }
 
       // Grand Total Row with Orange Highlight
-      doc.rect(315, summaryTop + 52, 239, 28).fill('#FFF1E8');
-      doc.fillColor('#F36B21').font('Helvetica-Bold').fontSize(11).text('Total Payable:', 325, summaryTop + 60);
+      doc.rect(315, summaryTop + 52, 239, 28).fill('#EFF6FF');
+      doc.fillColor('#2563EB').font('Helvetica-Bold').fontSize(11).text('Total Payable:', 325, summaryTop + 60);
       doc.text(`Tk ${(order.total || 0).toLocaleString()}`, 430, summaryTop + 60, { width: 115, align: 'right' });
 
       // 5. OFFICIAL FOOTER

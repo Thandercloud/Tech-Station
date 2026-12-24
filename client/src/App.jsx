@@ -13,6 +13,7 @@ import MemoPage from './pages/MemoPage';
 import OrdersPage from './pages/OrdersPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
+import TrackingPage from './pages/TrackingPage';
 import AdminDashboard from './pages/AdminDashboard';
 
 import { useCart } from './context/CartContext';
@@ -58,6 +59,7 @@ export default function App() {
           <Route path="/order-success/:orderId" element={<OrderSuccessPage />} />
           <Route path="/memo/:orderId" element={<MemoPage />} />
           <Route path="/orders" element={<OrdersPage />} />
+          <Route path="/tracking" element={<TrackingPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/admin" element={<AdminDashboard />} />

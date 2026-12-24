@@ -14,7 +14,7 @@ const mongoUri = process.env.MONGODB_URI;
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_ANON_KEY;
 
-const targetEmail = 'mkmahin986@gmail.com';
+const targetEmail = process.env.ADMIN_EMAIL || 'admin@techstation.com';
 const targetPassword = 'm@hin01935467658';
 const targetName = 'Main Admin (Mahin)';
 

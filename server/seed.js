@@ -48,7 +48,7 @@ export const seedDatabase = async (exitOnComplete = true) => {
 
     const mainAdmin = await User.create({
       name: 'Main Admin',
-      email: 'mkmahin986@gmail.com',
+      email: process.env.ADMIN_NOTIFICATION_EMAIL || 'admin-alerts@techstation.com',
       passwordHash: mainAdminPasswordHash,
       role: 'admin',
       phone: '01935467658',

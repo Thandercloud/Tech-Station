@@ -6,9 +6,11 @@ dotenv.config();
 
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
 const RESEND_FROM = process.env.RESEND_FROM_EMAIL || 'Tech Station <onboarding@resend.dev>';
-const ADMIN_EMAIL = process.env.ADMIN_NOTIFICATION_EMAIL || 'mkmahin986@gmail.com';
+const ADMIN_EMAIL = process.env.ADMIN_NOTIFICATION_EMAIL || '';
 
-const resend = new Resend(RESEND_API_KEY);
+const resend = RESEND_API_KEY && RESEND_API_KEY.startsWith('re_')
+  ? new Resend(RESEND_API_KEY)
+  : null;
 
 /**
  * Checks whether Resend is configured
@@ -34,7 +36,7 @@ function buildOrderEmailHtml(order, settings = {}) {
       </td>
       <td style="padding: 12px 8px; font-size: 14px; text-align: center; color: #1e293b;">${item.quantity}</td>
       <td style="padding: 12px 8px; font-size: 14px; text-align: right; color: #1e293b;">Tk ${(item.price || 0).toLocaleString()}</td>
-      <td style="padding: 12px 8px; font-size: 14px; text-align: right; font-weight: bold; color: #ea580c;">Tk ${((item.price || 0) * (item.quantity || 1)).toLocaleString()}</td>
+      <td style="padding: 12px 8px; font-size: 14px; text-align: right; font-weight: bold; color: #2563eb;">Tk ${((item.price || 0) * (item.quantity || 1)).toLocaleString()}</td>
     </tr>
   `).join('');
 
@@ -56,7 +58,7 @@ function buildOrderEmailHtml(order, settings = {}) {
           <tr>
             <td style="background-color: #0f172a; padding: 28px 32px; text-align: center;">
               <div style="font-size: 26px; font-weight: 900; color: #ffffff; letter-spacing: -0.5px;">
-                Bongo<span style="color: #f97316;">Cart</span>
+                Tech <span style="color: #38bdf8;">Station</span>
               </div>
               <div style="font-size: 12px; color: #94a3b8; margin-top: 4px; text-transform: uppercase; letter-spacing: 1px;">
                 ${tagline}
@@ -82,7 +84,7 @@ function buildOrderEmailHtml(order, settings = {}) {
                 <tr>
                   <td width="50%" style="padding: 4px 8px;">
                     <span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700;">Order ID</span>
-                    <div style="font-size: 15px; font-weight: 800; color: #ea580c; font-family: monospace;">#${order.orderId}</div>
+                    <div style="font-size: 15px; font-weight: 800; color: #2563eb; font-family: monospace;">#${order.orderId}</div>
                   </td>
                   <td width="50%" style="padding: 4px 8px; text-align: right;">
                     <span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700;">Memo Serial</span>
@@ -155,7 +157,7 @@ function buildOrderEmailHtml(order, settings = {}) {
                 ` : ''}
                 <tr style="border-top: 2px solid #0f172a;">
                   <td align="right" style="padding: 10px 8px; font-size: 16px; font-weight: 800; color: #0f172a;">Total Payable:</td>
-                  <td align="right" style="padding: 10px 8px; font-size: 18px; font-weight: 900; color: #ea580c;">Tk ${(order.total || 0).toLocaleString()}</td>
+                  <td align="right" style="padding: 10px 8px; font-size: 18px; font-weight: 900; color: #2563eb;">Tk ${(order.total || 0).toLocaleString()}</td>
                 </tr>
               </table>
             </td>
@@ -183,7 +185,7 @@ function buildOrderEmailHtml(order, settings = {}) {
  * Dispatches Order Confirmation Email to customer and store administrator
  */
 export async function sendOrderConfirmationEmail(order, settings = {}, pdfPath = null) {
-  if (!isResendConfigured()) {
+  if (!isResendConfigured() || !resend) {
     console.log('[Resend] API key not configured. Skipping email dispatch.');
     return { success: false, reason: 'Resend API key missing' };
   }
@@ -230,7 +232,7 @@ export async function sendOrderConfirmationEmail(order, settings = {}, pdfPath =
     }
 
     // 2. Send New Order Alert to Administrator (always dispatched)
-    const adminRecipient = ADMIN_EMAIL || settings.supportEmail || 'mkmahin986@gmail.com';
+    const adminRecipient = ADMIN_EMAIL || settings.supportEmail || 'support@techstation.com';
     try {
       console.log(`[Resend] Sending admin new order alert to: ${adminRecipient}...`);
       const { data: adminData, error: adminError } = await resend.emails.send({
@@ -266,7 +268,7 @@ export async function sendOrderConfirmationEmail(order, settings = {}, pdfPath =
  * Send an Order Status Update notification to customer
  */
 export async function sendOrderStatusUpdateEmail(order, newStatus, note = '') {
-  if (!isResendConfigured() || !order.customerEmail) return { success: false };
+  if (!isResendConfigured() || !resend || !order.customerEmail) return { success: false };
 
   try {
     const { data, error } = await resend.emails.send({
@@ -279,7 +281,7 @@ export async function sendOrderStatusUpdateEmail(order, newStatus, note = '') {
           <p>Order ID: <strong>#${order.orderId}</strong></p>
           <p>Memo Serial: <strong>${order.memoSerial}</strong></p>
           <div style="background: #f1f5f9; padding: 15px; border-radius: 8px; margin: 15px 0;">
-            <p style="margin: 0;">New Status: <strong style="color: #ea580c; font-size: 18px;">${newStatus}</strong></p>
+            <p style="margin: 0;">New Status: <strong style="color: #2563eb; font-size: 18px;">${newStatus}</strong></p>
             ${note ? `<p style="margin: 5px 0 0 0; color: #64748b;">Note: ${note}</p>` : ''}
           </div>
           <p>Thank you for shopping with <strong>Tech Station</strong>!</p>
